@@ -1,4 +1,4 @@
-const supabase = require('../config/supabase');
+const supabase = require('../../config/supabase');
 
 /**
  * Controller to check basic server health

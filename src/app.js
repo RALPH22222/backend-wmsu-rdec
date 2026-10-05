@@ -1,12 +1,25 @@
 const express = require('express');
 const apiRoutes = require('./routes');
-const errorHandler = require('./middlewares/errorHandler');
+const errorHandler = require('./middlewares/error/errorHandler');
 
 const app = express();
+
+// CORS middleware
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+  res.header('Access-Control-Allow-Credentials', 'true');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(200);
+  }
+  next();
+});
 
 // Standard middlewares
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
 
 // Root route
 app.get('/', (req, res) => {
@@ -17,7 +30,7 @@ app.get('/', (req, res) => {
 app.use('/api', apiRoutes);
 
 // Backward compatibility mapping for /api/test-db
-const { getDbStatus } = require('./controllers/healthController');
+const { getDbStatus } = require('./controllers/common/healthController');
 app.get('/api/test-db', getDbStatus);
 
 // 404 Handler for undefined routes
