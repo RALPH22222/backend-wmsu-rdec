@@ -62,7 +62,31 @@ const requireAuth = async (req, res, next) => {
   }
 };
 
+/**
+ * Optional authentication middleware: attaches req.scopedSupabase if Bearer token present, but does not block if absent.
+ */
+const optionalAuth = async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.split(' ')[1];
+      if (token) {
+        const { data: { user } } = await supabase.auth.getUser(token);
+        if (user) {
+          req.user = user;
+          req.accessToken = token;
+          req.scopedSupabase = getScopedSupabase(token);
+        }
+      }
+    }
+    next();
+  } catch (err) {
+    next();
+  }
+};
+
 module.exports = {
   requireAuth,
+  optionalAuth,
   getScopedSupabase
 };
