@@ -19,7 +19,9 @@ router.get('/:id', optionalAuth, getCallById);
 router.post('/', requireAuth, createCall);
 router.put('/:id', requireAuth, updateCall);
 router.patch('/:id/close', requireAuth, closeCall);
+router.post('/:id/close', requireAuth, closeCall);
 router.patch('/:id/reopen', requireAuth, reopenCall);
+router.post('/:id/reopen', requireAuth, reopenCall);
 router.delete('/:id', requireAuth, deleteCall);
 
 module.exports = router;

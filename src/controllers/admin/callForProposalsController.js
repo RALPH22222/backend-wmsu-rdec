@@ -64,6 +64,8 @@ const formatCall = (row) => {
     acceptedCount,
     underReviewCount,
     rejectedCount,
+    publicNotice: row.public_notice || row.closure_reason || null,
+    closureReason: row.public_notice || row.closure_reason || null,
     createdAt: row.created_at,
     updatedAt: row.created_at,
   };
@@ -175,6 +177,38 @@ const createCall = async (req, res, next) => {
     const endIso = new Date(`${endDate}T${endTime || '17:00'}:00`).toISOString();
     const dbStatus = mapStatusToDb(status);
 
+    // Rule: Only 1 Call for Proposals can be OPEN at a time
+    if (dbStatus === 'OPEN') {
+      const { data: openCalls } = await client
+        .from('call_for_proposals')
+        .select('id, title')
+        .in('status', ['OPEN', 'ACTIVE', 'open', 'active'])
+        .limit(1);
+
+      if (openCalls && openCalls.length > 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Only one Call for Proposals can be active at a time. "${openCalls[0].title}" is currently open. Please close it first or save as DRAFT.`,
+        });
+      }
+    }
+
+    // Rule: Maximum 4 DRAFT calls allowed
+    if (dbStatus === 'DRAFT') {
+      const { data: draftCalls, count: draftCount } = await client
+        .from('call_for_proposals')
+        .select('id', { count: 'exact' })
+        .in('status', ['DRAFT', 'draft']);
+
+      const totalDrafts = typeof draftCount === 'number' ? draftCount : (draftCalls?.length || 0);
+      if (totalDrafts >= 4) {
+        return res.status(400).json({
+          success: false,
+          message: 'Maximum limit of 4 draft calls reached. Please publish, delete, or edit an existing draft.',
+        });
+      }
+    }
+
     const payload = {
       title: cleanTitle,
       description: description ? description.trim() : null,
@@ -259,9 +293,10 @@ const updateCall = async (req, res, next) => {
   try {
     const { id } = req.params;
     const client = supabase.admin || req.scopedSupabase || supabase;
-    const { title, description, startDate, endDate, startTime, endTime, status, memo, memoAttachment, memoFileUrl, priorityTopics, priority_topics } = req.body;
+    const { title, description, startDate, endDate, startTime, endTime, status, memo, memoAttachment, memoFileUrl, priorityTopics, priority_topics, publicNotice, public_notice, closureReason } = req.body;
     const memoVal = memo || memoAttachment || memoFileUrl;
     const topicsVal = priority_topics !== undefined ? priority_topics : priorityTopics;
+    const noticeVal = public_notice !== undefined ? public_notice : (publicNotice !== undefined ? publicNotice : closureReason);
 
     if (title && title.trim().length > 150) {
       return res.status(400).json({
@@ -274,6 +309,13 @@ const updateCall = async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Call description cannot exceed 2000 characters.',
+      });
+    }
+
+    if (noticeVal && noticeVal.trim().length > 500) {
+      return res.status(400).json({
+        success: false,
+        message: 'Public notice cannot exceed 500 characters.',
       });
     }
 
@@ -297,6 +339,9 @@ const updateCall = async (req, res, next) => {
     if (topicsVal !== undefined) {
       updates.priority_topics = topicsVal;
     }
+    if (noticeVal !== undefined) {
+      updates.public_notice = noticeVal.trim();
+    }
     if (startDate) {
       updates.start_date = new Date(`${startDate}T${startTime || '08:00'}:00`).toISOString();
     }
@@ -304,7 +349,42 @@ const updateCall = async (req, res, next) => {
       updates.end_date = new Date(`${endDate}T${endTime || '17:00'}:00`).toISOString();
     }
     if (status) {
-      updates.status = mapStatusToDb(status);
+      const targetStatus = mapStatusToDb(status);
+      updates.status = targetStatus;
+
+      // Rule: Only 1 Call for Proposals can be OPEN at a time
+      if (targetStatus === 'OPEN') {
+        const { data: openCalls } = await client
+          .from('call_for_proposals')
+          .select('id, title')
+          .in('status', ['OPEN', 'ACTIVE', 'open', 'active'])
+          .neq('id', id)
+          .limit(1);
+
+        if (openCalls && openCalls.length > 0) {
+          return res.status(400).json({
+            success: false,
+            message: `Only one Call for Proposals can be active at a time. "${openCalls[0].title}" is currently open. Please close it first.`,
+          });
+        }
+      }
+
+      // Rule: Maximum 4 DRAFT calls allowed
+      if (targetStatus === 'DRAFT') {
+        const { data: draftCalls, count: draftCount } = await client
+          .from('call_for_proposals')
+          .select('id', { count: 'exact' })
+          .in('status', ['DRAFT', 'draft'])
+          .neq('id', id);
+
+        const totalDrafts = typeof draftCount === 'number' ? draftCount : (draftCalls?.length || 0);
+        if (totalDrafts >= 4) {
+          return res.status(400).json({
+            success: false,
+            message: 'Maximum limit of 4 draft calls reached. Please publish, delete, or edit an existing draft.',
+          });
+        }
+      }
     }
 
     let updateRes = await client
@@ -314,12 +394,16 @@ const updateCall = async (req, res, next) => {
       .select('*, concept_proposals(id, status)')
       .single();
 
-    if (updateRes.error && updateRes.error.message && (updateRes.error.message.includes('memo') || updateRes.error.message.includes('priority_topics'))) {
+    if (updateRes.error && updateRes.error.message && (updateRes.error.message.includes('memo') || updateRes.error.message.includes('priority_topics') || updateRes.error.message.includes('public_notice') || updateRes.error.message.includes('closure_reason'))) {
       if (updateRes.error.message.includes('memo')) {
         delete updates.memo;
       }
       if (updateRes.error.message.includes('priority_topics')) {
         delete updates.priority_topics;
+      }
+      if (updateRes.error.message.includes('public_notice')) {
+        delete updates.public_notice;
+        if (noticeVal) updates.closure_reason = noticeVal;
       }
       updateRes = await client
         .from('call_for_proposals')
@@ -327,6 +411,16 @@ const updateCall = async (req, res, next) => {
         .eq('id', id)
         .select('*, concept_proposals(id, status)')
         .single();
+
+      if (updateRes.error && updateRes.error.message && updateRes.error.message.includes('closure_reason')) {
+        delete updates.closure_reason;
+        updateRes = await client
+          .from('call_for_proposals')
+          .update(updates)
+          .eq('id', id)
+          .select('*, concept_proposals(id, status)')
+          .single();
+      }
     }
 
     const { data, error } = updateRes;
@@ -370,19 +464,61 @@ const updateCall = async (req, res, next) => {
 };
 
 /**
- * PATCH /api/calls/:id/close - Close active submission window
+ * PATCH /api/calls/:id/close - Close active submission window with Public Notice
  */
 const closeCall = async (req, res, next) => {
   try {
     const { id } = req.params;
+    const { reason, closureReason, publicNotice, public_notice } = req.body || {};
+    const rawNotice = public_notice || publicNotice || closureReason || reason || 'Submission window officially closed by RPDU Administration.';
+    const noticeVal = String(rawNotice).trim();
+
+    if (noticeVal.length > 500) {
+      return res.status(400).json({
+        success: false,
+        message: 'Public notice cannot exceed 500 characters.',
+      });
+    }
+
     const client = supabase.admin || req.scopedSupabase || supabase;
 
-    const { data, error } = await client
+    const updates = {
+      status: 'CLOSED',
+      public_notice: noticeVal,
+    };
+
+    let updateRes = await client
       .from('call_for_proposals')
-      .update({ status: 'CLOSED' })
+      .update(updates)
       .eq('id', id)
       .select('*, concept_proposals(id, status)')
       .single();
+
+    // Graceful fallback if public_notice or closure_reason columns don't exist yet in PostgreSQL
+    if (updateRes.error && updateRes.error.message && (updateRes.error.message.includes('public_notice') || updateRes.error.message.includes('closure_reason'))) {
+      if (updateRes.error.message.includes('public_notice')) {
+        delete updates.public_notice;
+        updates.closure_reason = noticeVal;
+      }
+      updateRes = await client
+        .from('call_for_proposals')
+        .update(updates)
+        .eq('id', id)
+        .select('*, concept_proposals(id, status)')
+        .single();
+
+      if (updateRes.error && updateRes.error.message && updateRes.error.message.includes('closure_reason')) {
+        delete updates.closure_reason;
+        updateRes = await client
+          .from('call_for_proposals')
+          .update(updates)
+          .eq('id', id)
+          .select('*, concept_proposals(id, status)')
+          .single();
+      }
+    }
+
+    const { data, error } = updateRes;
 
     if (error) {
       return res.status(500).json({
@@ -410,6 +546,21 @@ const reopenCall = async (req, res, next) => {
     const { id } = req.params;
     const { newEndDate } = req.body;
     const client = supabase.admin || req.scopedSupabase || supabase;
+
+    // Rule: Only 1 Call for Proposals can be OPEN at a time
+    const { data: openCalls } = await client
+      .from('call_for_proposals')
+      .select('id, title')
+      .in('status', ['OPEN', 'ACTIVE', 'open', 'active'])
+      .neq('id', id)
+      .limit(1);
+
+    if (openCalls && openCalls.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Only one Call for Proposals can be active at a time. "${openCalls[0].title}" is currently open. Please close it first.`,
+      });
+    }
 
     const updates = { status: 'OPEN' };
     if (newEndDate) {
