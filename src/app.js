@@ -1,8 +1,12 @@
+const path = require('path');
 const express = require('express');
 const apiRoutes = require('./routes');
 const errorHandler = require('./middlewares/error/errorHandler');
 
 const app = express();
+
+// Serve static uploads
+app.use('/uploads', express.static(path.join(__dirname, '../public/uploads')));
 
 // CORS middleware
 app.use((req, res, next) => {

@@ -8,6 +8,7 @@ const legalRoutes = require('./common/legalRoutes');
 
 // 2. Proponent Domain Routes
 const proponentProfileRoutes = require('./proponent/profileRoutes');
+const conceptProposalRoutes = require('./proponent/conceptProposalRoutes');
 
 // 3. Admin / Call for Proposals Routes
 const callRoutes = require('./admin/callRoutes');
@@ -25,6 +26,8 @@ router.use('/legal', legalRoutes);
 
 // Proponent Module
 router.use('/profile', proponentProfileRoutes);
+router.use('/proponent/concept-proposals', conceptProposalRoutes);
+router.use('/concept-proposals', conceptProposalRoutes);
 
 // Call for Proposals Module
 router.use('/calls', callRoutes);
