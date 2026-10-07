@@ -81,14 +81,14 @@ router.get('/sources', async (req, res, next) => {
   try {
     const db = req.lettersDb;
     // ponytail: Latest 200 proposals; add server-side search if this queue grows.
-    const screenings = await rows(db.from('preliminary_screenings').select('proposal_id,reviewed_at').eq('decision', 'PASS').order('reviewed_at', { ascending: false }).limit(200));
+    const screenings = await rows(db.from('preliminary_screenings').select('proposal_id,decision,rejection_reason,reviewed_at').order('reviewed_at', { ascending: false }).limit(200));
     if (!screenings.length) return res.json({ success: true, data: [] });
-    const passedIds = screenings.map((item) => item.proposal_id);
+    const screenedIds = screenings.map((item) => item.proposal_id);
     const [concepts, details, reviews, issued] = await Promise.all([
-      rows(db.from('concept_proposals').select('id,title,proponent_id').in('id', passedIds)),
-      rows(db.from('detailed_proposals').select('id,concept_proposal_id,detailed_file_url')),
+      rows(db.from('concept_proposals').select('id,title,proponent_id').in('id', screenedIds)),
+      rows(db.from('detailed_proposals').select('id,concept_proposal_id,detailed_file_url').in('concept_proposal_id', screenedIds)),
       rows(db.from('technical_reviews').select('id,detailed_proposal_id,evaluator_id,assessment_file_url,action_sheet_url')),
-      rows(db.from('official_letters').select('concept_proposal_id,template_code,recipient_id')),
+      rows(db.from('official_letters').select('concept_proposal_id,template_code,recipient_id').in('concept_proposal_id', screenedIds)),
     ]);
     const personIds = [...new Set([...concepts.map((item) => item.proponent_id), ...reviews.map((item) => item.evaluator_id)])];
     const people = personIds.length ? await rows(db.from('users').select('id,first_name,middle_name,last_name,suffix').in('id', personIds)) : [];
@@ -97,20 +97,24 @@ router.get('/sources', async (req, res, next) => {
     const result = concepts.map((proposal) => {
       const detail = detailsByConcept.get(proposal.id);
       const assigned = reviews.filter((review) => review.detailed_proposal_id === detail?.id);
+      const screening = screenings.find((item) => item.proposal_id === proposal.id);
+      const screeningIssued = issued.some((letter) => letter.concept_proposal_id === proposal.id && letter.template_code === CODES.screening);
       return {
         id: proposal.id,
         title: proposal.title,
         proponentName: names.get(proposal.proponent_id) || 'Unknown proponent',
-        screenedAt: screenings.find((item) => item.proposal_id === proposal.id)?.reviewed_at || null,
-        revisionIssued: issued.some((letter) => letter.concept_proposal_id === proposal.id && letter.template_code === CODES.revisions),
-        revisionReady: Boolean(assigned.some((review) => review.assessment_file_url) && assigned.some((review) => review.action_sheet_url)),
+        screenedAt: screening?.reviewed_at || null,
+        screeningDecision: screening?.decision,
+        screeningIssued,
+        screeningReady: !screeningIssued,
+        invitationReady: screening?.decision === 'PASS' && screeningIssued && Boolean(detail?.detailed_file_url && assigned.some((review) => !issued.some((letter) => letter.concept_proposal_id === proposal.id && letter.template_code === CODES.invitation && letter.recipient_id === review.evaluator_id))),
         reviewers: detail?.detailed_file_url ? assigned.map((review) => ({
           reviewId: review.id,
           name: names.get(review.evaluator_id) || 'Unknown reviewer',
           issued: issued.some((letter) => letter.concept_proposal_id === proposal.id && letter.template_code === CODES.invitation && letter.recipient_id === review.evaluator_id),
         })) : [],
       };
-    }).filter((proposal) => (proposal.revisionReady && !proposal.revisionIssued) || proposal.reviewers.some((review) => !review.issued));
+    });
     res.json({ success: true, data: result });
   } catch (error) { next(error); }
 });
@@ -135,7 +139,7 @@ router.get('/passed', async (req, res, next) => {
       const detail = details.find((item) => item.concept_proposal_id === concept.id);
       const assigned = reviews.filter((review) => review.detailed_proposal_id === detail?.id);
       const proposalLetters = issued.filter((letter) => letter.concept_proposal_id === concept.id);
-      const revisionIssued = proposalLetters.some((letter) => letter.template_code === CODES.revisions);
+      const screeningIssued = proposalLetters.some((letter) => letter.template_code === CODES.screening);
       const availableReviewers = assigned.filter((review) => !proposalLetters.some((letter) => letter.template_code === CODES.invitation && letter.recipient_id === review.evaluator_id));
       return {
         id: concept.id,
@@ -144,8 +148,8 @@ router.get('/passed', async (req, res, next) => {
         submittedAt: concept.submitted_at,
         screenedAt: screening.reviewed_at,
         issuedCount: proposalLetters.length,
-        revisionReady: !revisionIssued && Boolean(assigned.some((review) => review.assessment_file_url) && assigned.some((review) => review.action_sheet_url)),
-        invitationReady: Boolean(detail?.detailed_file_url && availableReviewers.length),
+        screeningReady: !screeningIssued,
+        invitationReady: Boolean(screeningIssued && detail?.detailed_file_url && availableReviewers.length),
       };
     }).filter(Boolean);
     res.json({ success: true, data });
@@ -167,38 +171,44 @@ const prepare = async (db, input = {}) => {
     director: cleanSignature(rawSignatures?.director),
     vicePresident: cleanSignature(rawSignatures?.vicePresident),
   };
-  const requiredSignatories = templateCode === CODES.revisions
+  const isScreeningLetter = templateCode === CODES.screening;
+  const requiredSignatories = isScreeningLetter
     ? [signatories.coordinator, signatories.director, signatories.vicePresident]
     : [signatories.coordinator, signatories.director];
   if (requiredSignatories.some((name) => !name || name.length > 120)) {
     throw fail(400, 'Enter each required signatory name using 120 characters or fewer.');
   }
-  const screening = await single(db.from('preliminary_screenings').select('decision').eq('proposal_id', conceptId).maybeSingle());
-  if (!screening || screening.decision !== 'PASS') throw fail(409, 'Only proposals that passed preliminary screening can receive an official letter.');
+  const screening = await single(db.from('preliminary_screenings').select('decision,rejection_reason').eq('proposal_id', conceptId).maybeSingle());
+  if (!screening) throw fail(409, 'Complete preliminary screening before preparing an official letter.');
+  if (!isScreeningLetter && screening.decision !== 'PASS') throw fail(409, 'Only proposals that passed preliminary screening can proceed to double-blind review.');
   const concept = await single(db.from('concept_proposals').select('id,title,proponent_id').eq('id', conceptId).maybeSingle());
   if (!concept) throw fail(404, 'Proposal not found.');
-  const detail = await single(db.from('detailed_proposals').select('id,detailed_file_url').eq('concept_proposal_id', concept.id).maybeSingle());
-  if (!detail) throw fail(409, 'A detailed proposal is required for this letter.');
-  const reviews = await rows(db.from('technical_reviews').select('id,evaluator_id,assessment_file_url,action_sheet_url').eq('detailed_proposal_id', detail.id).order('id'));
-  const review = reviews.find((item) => item.id === reviewId);
-  if (templateCode === CODES.invitation && (!review || !detail.detailed_file_url)) {
-    throw fail(409, 'This reviewer needs an assignment and a detailed proposal.');
+  let detail = null;
+  let review = null;
+  if (!isScreeningLetter) {
+    const screeningLetter = await single(db.from('official_letters').select('id')
+      .eq('concept_proposal_id', concept.id).eq('template_code', CODES.screening).eq('recipient_id', concept.proponent_id).maybeSingle());
+    if (!screeningLetter) throw fail(409, 'Issue WMSU-RPDU-LET-001.01 before inviting technical reviewers.');
+    detail = await single(db.from('detailed_proposals').select('id,detailed_file_url').eq('concept_proposal_id', concept.id).maybeSingle());
+    if (!detail?.detailed_file_url) throw fail(409, 'A detailed proposal is required for the reviewer invitation.');
+    const reviews = await rows(db.from('technical_reviews').select('id,evaluator_id').eq('detailed_proposal_id', detail.id).order('id'));
+    review = reviews.find((item) => item.id === reviewId);
+    if (!review) throw fail(409, 'Assign this evaluator to the detailed proposal before preparing the invitation.');
   }
-  if (templateCode === CODES.revisions && (!reviews.some((item) => item.assessment_file_url) || !reviews.some((item) => item.action_sheet_url))) {
-    throw fail(409, 'TWG assessment and Action Sheet files are required before drafting this letter.');
-  }
-  const recipientId = templateCode === CODES.revisions ? concept.proponent_id : review.evaluator_id;
+  const recipientId = isScreeningLetter ? concept.proponent_id : review.evaluator_id;
   const recipient = await single(db.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', recipientId).maybeSingle());
   if (!recipient || !fullName(recipient).trim()) throw fail(409, 'Recipient name is missing.');
   const letterDate = todayInManila();
-  const attachments = templateCode === CODES.revisions
-    ? reviews.flatMap((item) => [
-      item.assessment_file_url && { label: 'TWG assessment', url: item.assessment_file_url },
-      item.action_sheet_url && { label: 'Action Sheet', url: item.action_sheet_url },
-    ].filter(Boolean))
-    : [{ label: 'Detailed proposal', url: detail.detailed_file_url }];
-  const html = renderLetter({ templateCode, title: concept.title, recipient, letterDate, signatories, signatures });
-  const variables = { title: concept.title, recipientName: fullName(recipient), signatories, signatures, reviewIds: templateCode === CODES.revisions ? reviews.map((item) => item.id) : [review.id], attachments };
+  const attachments = isScreeningLetter ? [] : [{ label: 'Masked detailed proposal', url: detail.detailed_file_url }];
+  const html = renderLetter({
+    templateCode, title: concept.title, recipient, letterDate, signatories, signatures,
+    screeningDecision: screening.decision, screeningReason: screening.rejection_reason,
+  });
+  const variables = {
+    title: concept.title, recipientName: fullName(recipient), signatories, signatures,
+    screeningDecision: screening.decision, screeningReason: screening.rejection_reason,
+    reviewIds: review ? [review.id] : [], attachments,
+  };
   return {
     html, digest: digest(JSON.stringify({ html, variables })), letterDate, recipientId,
     recipientName: fullName(recipient),
