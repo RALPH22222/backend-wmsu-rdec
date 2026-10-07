@@ -72,7 +72,7 @@ const formatCall = (row) => {
       if (row.creator) {
         const c = Array.isArray(row.creator) ? row.creator[0] : row.creator;
         if (c) {
-          const fullName = [c.first_name, c.last_name].filter(Boolean).join(' ').trim();
+          const fullName = [c.first_name, c.middle_name, c.last_name, c.suffix].filter(Boolean).join(' ').trim();
           return fullName || c.email || c.name || null;
         }
       }
@@ -84,6 +84,30 @@ const formatCall = (row) => {
   };
 };
 
+// The viewer can read a call while RLS hides its creator's user record.
+// Resolve only names attached to visible calls, after checking the viewer's role.
+const resolveCallCreators = async (req, calls) => {
+  const creatorIds = [...new Set(calls.map((call) => call.created_by).filter(Boolean))];
+  if (!req.user || !supabase.admin || !creatorIds.length) return calls;
+
+  const { data: viewer, error: viewerError } = await supabase.admin
+    .from('users')
+    .select('role')
+    .eq('id', req.user.id)
+    .maybeSingle();
+  if (viewerError) throw viewerError;
+  if (!viewer || !['ADMIN', 'RPDU'].includes(viewer.role)) return calls;
+
+  const { data: creators, error } = await supabase.admin
+    .from('users')
+    .select('id, first_name, middle_name, last_name, suffix')
+    .in('id', creatorIds);
+  if (error) throw error;
+
+  const creatorsById = new Map((creators || []).map((creator) => [creator.id, creator]));
+  return calls.map((call) => ({ ...call, creator: creatorsById.get(call.created_by) || call.creator }));
+};
+
 /**
  * GET /api/calls - List all calls for proposals with proposal count summaries
  */
@@ -92,7 +116,7 @@ const getCalls = async (req, res, next) => {
     const client = req.scopedSupabase || supabase;
     const { data, error } = await client
       .from('call_for_proposals')
-      .select('*, concept_proposals(id, status), creator:users(id, first_name, last_name, email, role)')
+      .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -103,7 +127,7 @@ const getCalls = async (req, res, next) => {
       });
     }
 
-    const formatted = (data || []).map(formatCall);
+    const formatted = (await resolveCallCreators(req, data || [])).map(formatCall);
     return res.json({ success: true, data: formatted });
   } catch (err) {
     next(err);
@@ -119,7 +143,7 @@ const getCallById = async (req, res, next) => {
     const client = req.scopedSupabase || supabase;
     const { data, error } = await client
       .from('call_for_proposals')
-      .select('*, concept_proposals(id, status), creator:users(id, first_name, last_name, email, role)')
+      .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
       .eq('id', id)
       .single();
 
@@ -131,7 +155,8 @@ const getCallById = async (req, res, next) => {
       });
     }
 
-    return res.json({ success: true, data: formatCall(data) });
+    const [call] = await resolveCallCreators(req, [data]);
+    return res.json({ success: true, data: formatCall(call) });
   } catch (err) {
     next(err);
   }
@@ -242,7 +267,7 @@ const createCall = async (req, res, next) => {
     let insertRes = await client
       .from('call_for_proposals')
       .insert(payload)
-      .select('*, concept_proposals(id, status), creator:users(id, first_name, last_name, email, role)')
+      .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
       .single();
 
     // If memo or priority_topics columns don't exist yet in PostgreSQL, retry gracefully
@@ -256,7 +281,7 @@ const createCall = async (req, res, next) => {
       insertRes = await client
         .from('call_for_proposals')
         .insert(payload)
-        .select('*, concept_proposals(id, status), creator:users(id, first_name, last_name, email, role)')
+        .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
         .single();
     }
 
@@ -404,7 +429,7 @@ const updateCall = async (req, res, next) => {
       .from('call_for_proposals')
       .update(updates)
       .eq('id', id)
-      .select('*, concept_proposals(id, status)')
+      .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
       .single();
 
     if (updateRes.error && updateRes.error.message && (updateRes.error.message.includes('memo') || updateRes.error.message.includes('priority_topics') || updateRes.error.message.includes('public_notice') || updateRes.error.message.includes('closure_reason'))) {
@@ -422,7 +447,7 @@ const updateCall = async (req, res, next) => {
         .from('call_for_proposals')
         .update(updates)
         .eq('id', id)
-        .select('*, concept_proposals(id, status)')
+        .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
         .single();
 
       if (updateRes.error && updateRes.error.message && updateRes.error.message.includes('closure_reason')) {
@@ -431,7 +456,7 @@ const updateCall = async (req, res, next) => {
           .from('call_for_proposals')
           .update(updates)
           .eq('id', id)
-          .select('*, concept_proposals(id, status)')
+          .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
           .single();
       }
     }
@@ -504,7 +529,7 @@ const closeCall = async (req, res, next) => {
       .from('call_for_proposals')
       .update(updates)
       .eq('id', id)
-      .select('*, concept_proposals(id, status)')
+      .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
       .single();
 
     // Graceful fallback if public_notice or closure_reason columns don't exist yet in PostgreSQL
@@ -517,7 +542,7 @@ const closeCall = async (req, res, next) => {
         .from('call_for_proposals')
         .update(updates)
         .eq('id', id)
-        .select('*, concept_proposals(id, status)')
+        .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
         .single();
 
       if (updateRes.error && updateRes.error.message && updateRes.error.message.includes('closure_reason')) {
@@ -526,7 +551,7 @@ const closeCall = async (req, res, next) => {
           .from('call_for_proposals')
           .update(updates)
           .eq('id', id)
-          .select('*, concept_proposals(id, status)')
+          .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
           .single();
       }
     }
@@ -584,7 +609,7 @@ const reopenCall = async (req, res, next) => {
       .from('call_for_proposals')
       .update(updates)
       .eq('id', id)
-      .select('*, concept_proposals(id, status)')
+      .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
       .single();
 
     if (error) {
