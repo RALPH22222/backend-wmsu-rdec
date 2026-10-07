@@ -81,10 +81,14 @@ router.get('/sources', async (req, res, next) => {
   try {
     const db = req.lettersDb;
     // ponytail: Latest 200 proposals; add server-side search if this queue grows.
-    const [concepts, details, reviews] = await Promise.all([
-      rows(db.from('concept_proposals').select('id,title,proponent_id').order('submitted_at', { ascending: false }).limit(200)),
+    const screenings = await rows(db.from('preliminary_screenings').select('proposal_id,reviewed_at').eq('decision', 'PASS').order('reviewed_at', { ascending: false }).limit(200));
+    if (!screenings.length) return res.json({ success: true, data: [] });
+    const passedIds = screenings.map((item) => item.proposal_id);
+    const [concepts, details, reviews, issued] = await Promise.all([
+      rows(db.from('concept_proposals').select('id,title,proponent_id').in('id', passedIds)),
       rows(db.from('detailed_proposals').select('id,concept_proposal_id,detailed_file_url')),
       rows(db.from('technical_reviews').select('id,detailed_proposal_id,evaluator_id,assessment_file_url,action_sheet_url')),
+      rows(db.from('official_letters').select('concept_proposal_id,template_code,recipient_id')),
     ]);
     const personIds = [...new Set([...concepts.map((item) => item.proponent_id), ...reviews.map((item) => item.evaluator_id)])];
     const people = personIds.length ? await rows(db.from('users').select('id,first_name,middle_name,last_name,suffix').in('id', personIds)) : [];
@@ -97,14 +101,54 @@ router.get('/sources', async (req, res, next) => {
         id: proposal.id,
         title: proposal.title,
         proponentName: names.get(proposal.proponent_id) || 'Unknown proponent',
+        screenedAt: screenings.find((item) => item.proposal_id === proposal.id)?.reviewed_at || null,
+        revisionIssued: issued.some((letter) => letter.concept_proposal_id === proposal.id && letter.template_code === CODES.revisions),
         revisionReady: Boolean(assigned.some((review) => review.assessment_file_url) && assigned.some((review) => review.action_sheet_url)),
         reviewers: detail?.detailed_file_url ? assigned.map((review) => ({
           reviewId: review.id,
           name: names.get(review.evaluator_id) || 'Unknown reviewer',
+          issued: issued.some((letter) => letter.concept_proposal_id === proposal.id && letter.template_code === CODES.invitation && letter.recipient_id === review.evaluator_id),
         })) : [],
       };
-    }).filter((proposal) => proposal.revisionReady || proposal.reviewers.length);
+    }).filter((proposal) => (proposal.revisionReady && !proposal.revisionIssued) || proposal.reviewers.some((review) => !review.issued));
     res.json({ success: true, data: result });
+  } catch (error) { next(error); }
+});
+
+router.get('/passed', async (req, res, next) => {
+  try {
+    const db = req.lettersDb;
+    const screenings = await rows(db.from('preliminary_screenings').select('proposal_id,reviewed_at').eq('decision', 'PASS').order('reviewed_at', { ascending: false }).limit(200));
+    if (!screenings.length) return res.json({ success: true, data: [] });
+    const ids = screenings.map((item) => item.proposal_id);
+    const [concepts, details, reviews, issued] = await Promise.all([
+      rows(db.from('concept_proposals').select('id,title,proponent_id,submitted_at').in('id', ids)),
+      rows(db.from('detailed_proposals').select('id,concept_proposal_id,detailed_file_url').in('concept_proposal_id', ids)),
+      rows(db.from('technical_reviews').select('id,detailed_proposal_id,evaluator_id,assessment_file_url,action_sheet_url')),
+      rows(db.from('official_letters').select('concept_proposal_id,template_code,recipient_id,issued_at').in('concept_proposal_id', ids)),
+    ]);
+    const people = await rows(db.from('users').select('id,first_name,middle_name,last_name,suffix').in('id', concepts.map((item) => item.proponent_id)));
+    const names = new Map(people.map((person) => [person.id, fullName(person)]));
+    const data = screenings.map((screening) => {
+      const concept = concepts.find((item) => item.id === screening.proposal_id);
+      if (!concept) return null;
+      const detail = details.find((item) => item.concept_proposal_id === concept.id);
+      const assigned = reviews.filter((review) => review.detailed_proposal_id === detail?.id);
+      const proposalLetters = issued.filter((letter) => letter.concept_proposal_id === concept.id);
+      const revisionIssued = proposalLetters.some((letter) => letter.template_code === CODES.revisions);
+      const availableReviewers = assigned.filter((review) => !proposalLetters.some((letter) => letter.template_code === CODES.invitation && letter.recipient_id === review.evaluator_id));
+      return {
+        id: concept.id,
+        title: concept.title,
+        proponentName: names.get(concept.proponent_id) || 'Unknown proponent',
+        submittedAt: concept.submitted_at,
+        screenedAt: screening.reviewed_at,
+        issuedCount: proposalLetters.length,
+        revisionReady: !revisionIssued && Boolean(assigned.some((review) => review.assessment_file_url) && assigned.some((review) => review.action_sheet_url)),
+        invitationReady: Boolean(detail?.detailed_file_url && availableReviewers.length),
+      };
+    }).filter(Boolean);
+    res.json({ success: true, data });
   } catch (error) { next(error); }
 });
 
@@ -129,6 +173,8 @@ const prepare = async (db, input = {}) => {
   if (requiredSignatories.some((name) => !name || name.length > 120)) {
     throw fail(400, 'Enter each required signatory name using 120 characters or fewer.');
   }
+  const screening = await single(db.from('preliminary_screenings').select('decision').eq('proposal_id', conceptId).maybeSingle());
+  if (!screening || screening.decision !== 'PASS') throw fail(409, 'Only proposals that passed preliminary screening can receive an official letter.');
   const concept = await single(db.from('concept_proposals').select('id,title,proponent_id').eq('id', conceptId).maybeSingle());
   if (!concept) throw fail(404, 'Proposal not found.');
   const detail = await single(db.from('detailed_proposals').select('id,detailed_file_url').eq('concept_proposal_id', concept.id).maybeSingle());
@@ -174,6 +220,9 @@ router.post('/issue', async (req, res, next) => {
     if (typeof reviewedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(reviewedDigest)) throw fail(400, 'Preview the letter before issuance.');
     const letter = await prepare(req.lettersDb, req.body);
     if (letter.digest !== reviewedDigest) throw fail(409, 'Letter details changed. Preview again before issuing.');
+    const existing = await single(req.lettersDb.from('official_letters').select('id')
+      .eq('concept_proposal_id', conceptId).eq('template_code', templateCode).eq('recipient_id', letter.recipientId).maybeSingle());
+    if (existing) throw fail(409, 'This letter has already been issued for the selected proposal and recipient.');
     const { data, error } = await req.lettersDb.from('official_letters').insert({
       concept_proposal_id: conceptId,
       recipient_id: letter.recipientId,

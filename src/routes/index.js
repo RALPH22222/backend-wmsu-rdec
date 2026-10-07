@@ -13,6 +13,7 @@ const conceptProposalRoutes = require('./proponent/conceptProposalRoutes');
 // 3. Admin / Call for Proposals Routes
 const callRoutes = require('./admin/callRoutes');
 const letterRoutes = require('./rpdu/letterRoutes');
+const screeningRoutes = require('./rpdu/screeningRoutes');
 const evaluatorReviewRoutes = require('./evaluator/reviewRoutes');
 
 // ==============================================================================
@@ -32,6 +33,7 @@ router.use('/concept-proposals', conceptProposalRoutes);
 // Call for Proposals Module
 router.use('/calls', callRoutes);
 router.use('/letters', letterRoutes);
+router.use('/screening', screeningRoutes);
 router.use('/evaluator/reviews', evaluatorReviewRoutes);
 
 // Future Domain Mounts:
