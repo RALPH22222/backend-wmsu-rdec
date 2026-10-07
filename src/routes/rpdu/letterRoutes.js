@@ -1,0 +1,215 @@
+const express = require('express');
+const crypto = require('node:crypto');
+const supabase = require('../../config/supabase');
+const { requireAuth } = require('../../middlewares/auth/requireAuth');
+const { CODES, fullName, renderLetter } = require('../../services/letterTemplates');
+
+const router = express.Router();
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const todayInManila = () => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date());
+  const part = (type) => parts.find((item) => item.type === type).value;
+  return `${part('year')}-${part('month')}-${part('day')}`;
+};
+const digest = (html) => crypto.createHash('sha256').update(html).digest('hex');
+const cleanName = (value) => typeof value === 'string' ? value.trim() : '';
+const cleanSignature = (value) => {
+  if (!value) return '';
+  if (typeof value !== 'string' || value.length > 50000 || !/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(value)) {
+    throw fail(400, 'Each signature must be a PNG or JPEG image smaller than 50 KB.');
+  }
+  return value;
+};
+const client = () => {
+  // The service-role client is created at startup, so .env changes require a restart.
+  if (!supabase.admin) throw fail(503, 'Letter issuance needs the backend service role key.');
+  return supabase.admin;
+};
+const rows = async (query) => {
+  const { data, error } = await query;
+  if (error) throw fail(503, `Unable to read letter records: ${error.message}`);
+  return data || [];
+};
+const single = async (query) => {
+  const { data, error } = await query;
+  if (error) throw fail(503, `Unable to read letter records: ${error.message}`);
+  return data;
+};
+
+router.use(requireAuth);
+
+router.get('/mine', async (req, res, next) => {
+  try {
+    const { templateCode } = req.query;
+    if (templateCode && !Object.values(CODES).includes(templateCode)) throw fail(400, 'Unknown letter template.');
+    let query = client().from('official_letters')
+      .select('id,concept_proposal_id,template_code,template_variables,letter_date,issued_at')
+      .eq('recipient_id', req.user.id)
+      .order('issued_at', { ascending: false });
+    if (templateCode) query = query.eq('template_code', templateCode);
+    res.json({ success: true, data: await rows(query) });
+  } catch (error) { next(error); }
+});
+
+router.get('/mine/:id', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) throw fail(400, 'Invalid letter ID.');
+    const letter = await single(client().from('official_letters')
+      .select('id,rendered_html,template_variables')
+      .eq('id', req.params.id)
+      .eq('recipient_id', req.user.id)
+      .maybeSingle());
+    if (!letter) throw fail(404, 'Issued letter not found.');
+    res.json({ success: true, data: letter });
+  } catch (error) { next(error); }
+});
+
+router.use(async (req, res, next) => {
+  try {
+    const db = client();
+    const user = await single(db.from('users').select('role').eq('id', req.user.id).maybeSingle());
+    if (!user || !['RPDU', 'ADMIN'].includes(user.role)) throw fail(403, 'RPDU or Admin access required.');
+    req.lettersDb = db;
+    next();
+  } catch (error) { next(error); }
+});
+
+router.get('/sources', async (req, res, next) => {
+  try {
+    const db = req.lettersDb;
+    // ponytail: Latest 200 proposals; add server-side search if this queue grows.
+    const [concepts, details, reviews] = await Promise.all([
+      rows(db.from('concept_proposals').select('id,title,proponent_id').order('submitted_at', { ascending: false }).limit(200)),
+      rows(db.from('detailed_proposals').select('id,concept_proposal_id,detailed_file_url')),
+      rows(db.from('technical_reviews').select('id,detailed_proposal_id,evaluator_id,assessment_file_url,action_sheet_url')),
+    ]);
+    const personIds = [...new Set([...concepts.map((item) => item.proponent_id), ...reviews.map((item) => item.evaluator_id)])];
+    const people = personIds.length ? await rows(db.from('users').select('id,first_name,middle_name,last_name,suffix').in('id', personIds)) : [];
+    const names = new Map(people.map((person) => [person.id, fullName(person)]));
+    const detailsByConcept = new Map(details.map((item) => [item.concept_proposal_id, item]));
+    const result = concepts.map((proposal) => {
+      const detail = detailsByConcept.get(proposal.id);
+      const assigned = reviews.filter((review) => review.detailed_proposal_id === detail?.id);
+      return {
+        id: proposal.id,
+        title: proposal.title,
+        proponentName: names.get(proposal.proponent_id) || 'Unknown proponent',
+        revisionReady: Boolean(assigned.some((review) => review.assessment_file_url) && assigned.some((review) => review.action_sheet_url)),
+        reviewers: detail?.detailed_file_url ? assigned.map((review) => ({
+          reviewId: review.id,
+          name: names.get(review.evaluator_id) || 'Unknown reviewer',
+        })) : [],
+      };
+    }).filter((proposal) => proposal.revisionReady || proposal.reviewers.length);
+    res.json({ success: true, data: result });
+  } catch (error) { next(error); }
+});
+
+const prepare = async (db, input = {}) => {
+  const { templateCode, conceptId, reviewId, signatories: rawSignatories, signatures: rawSignatures } = input;
+  if (!Object.values(CODES).includes(templateCode) || !uuid.test(conceptId) || (templateCode === CODES.invitation && !uuid.test(reviewId || ''))) {
+    throw fail(400, 'Choose a letter, proposal, and assigned reviewer where required.');
+  }
+  const signatories = {
+    coordinator: cleanName(rawSignatories?.coordinator),
+    director: cleanName(rawSignatories?.director),
+    vicePresident: cleanName(rawSignatories?.vicePresident),
+  };
+  const signatures = {
+    coordinator: cleanSignature(rawSignatures?.coordinator),
+    director: cleanSignature(rawSignatures?.director),
+    vicePresident: cleanSignature(rawSignatures?.vicePresident),
+  };
+  const requiredSignatories = templateCode === CODES.revisions
+    ? [signatories.coordinator, signatories.director, signatories.vicePresident]
+    : [signatories.coordinator, signatories.director];
+  if (requiredSignatories.some((name) => !name || name.length > 120)) {
+    throw fail(400, 'Enter each required signatory name using 120 characters or fewer.');
+  }
+  const concept = await single(db.from('concept_proposals').select('id,title,proponent_id').eq('id', conceptId).maybeSingle());
+  if (!concept) throw fail(404, 'Proposal not found.');
+  const detail = await single(db.from('detailed_proposals').select('id,detailed_file_url').eq('concept_proposal_id', concept.id).maybeSingle());
+  if (!detail) throw fail(409, 'A detailed proposal is required for this letter.');
+  const reviews = await rows(db.from('technical_reviews').select('id,evaluator_id,assessment_file_url,action_sheet_url').eq('detailed_proposal_id', detail.id).order('id'));
+  const review = reviews.find((item) => item.id === reviewId);
+  if (templateCode === CODES.invitation && (!review || !detail.detailed_file_url)) {
+    throw fail(409, 'This reviewer needs an assignment and a detailed proposal.');
+  }
+  if (templateCode === CODES.revisions && (!reviews.some((item) => item.assessment_file_url) || !reviews.some((item) => item.action_sheet_url))) {
+    throw fail(409, 'TWG assessment and Action Sheet files are required before drafting this letter.');
+  }
+  const recipientId = templateCode === CODES.revisions ? concept.proponent_id : review.evaluator_id;
+  const recipient = await single(db.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', recipientId).maybeSingle());
+  if (!recipient || !fullName(recipient).trim()) throw fail(409, 'Recipient name is missing.');
+  const letterDate = todayInManila();
+  const attachments = templateCode === CODES.revisions
+    ? reviews.flatMap((item) => [
+      item.assessment_file_url && { label: 'TWG assessment', url: item.assessment_file_url },
+      item.action_sheet_url && { label: 'Action Sheet', url: item.action_sheet_url },
+    ].filter(Boolean))
+    : [{ label: 'Detailed proposal', url: detail.detailed_file_url }];
+  const html = renderLetter({ templateCode, title: concept.title, recipient, letterDate, signatories, signatures });
+  const variables = { title: concept.title, recipientName: fullName(recipient), signatories, signatures, reviewIds: templateCode === CODES.revisions ? reviews.map((item) => item.id) : [review.id], attachments };
+  return {
+    html, digest: digest(JSON.stringify({ html, variables })), letterDate, recipientId,
+    recipientName: fullName(recipient),
+    attachments,
+    variables,
+  };
+};
+
+router.post('/preview', async (req, res, next) => {
+  try {
+    const letter = await prepare(req.lettersDb, req.body);
+    res.json({ success: true, data: letter });
+  } catch (error) { next(error); }
+});
+
+router.post('/issue', async (req, res, next) => {
+  try {
+    const { digest: reviewedDigest, templateCode, conceptId } = req.body || {};
+    if (typeof reviewedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(reviewedDigest)) throw fail(400, 'Preview the letter before issuance.');
+    const letter = await prepare(req.lettersDb, req.body);
+    if (letter.digest !== reviewedDigest) throw fail(409, 'Letter details changed. Preview again before issuing.');
+    const { data, error } = await req.lettersDb.from('official_letters').insert({
+      concept_proposal_id: conceptId,
+      recipient_id: letter.recipientId,
+      template_code: templateCode,
+      letter_date: letter.letterDate,
+      template_variables: letter.variables,
+      rendered_html: letter.html,
+      issued_by: req.user.id,
+    }).select('id,issued_at').single();
+    if (error) throw fail(503, `Letter could not be issued: ${error.message}`);
+    res.status(201).json({ success: true, data });
+  } catch (error) { next(error); }
+});
+
+router.get('/issued', async (req, res, next) => {
+  try {
+    const issued = await rows(req.lettersDb.from('official_letters')
+      .select('id,concept_proposal_id,template_code,template_variables,letter_date,issued_at')
+      .order('issued_at', { ascending: false }).limit(100));
+    res.json({ success: true, data: issued });
+  } catch (error) { next(error); }
+});
+
+router.get('/issued/:id', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) throw fail(400, 'Invalid letter ID.');
+    const issued = await single(req.lettersDb.from('official_letters')
+      .select('id,rendered_html,template_variables').eq('id', req.params.id).maybeSingle());
+    if (!issued) throw fail(404, 'Issued letter not found.');
+    res.json({ success: true, data: issued });
+  } catch (error) { next(error); }
+});
+
+router.use((error, req, res, next) => {
+  if (!error.status) return next(error);
+  res.status(error.status).json({ success: false, message: error.message });
+});
+
+module.exports = router;

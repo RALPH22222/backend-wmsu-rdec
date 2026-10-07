@@ -11,6 +11,8 @@ const proponentProfileRoutes = require('./proponent/profileRoutes');
 
 // 3. Admin / Call for Proposals Routes
 const callRoutes = require('./admin/callRoutes');
+const letterRoutes = require('./rpdu/letterRoutes');
+const evaluatorReviewRoutes = require('./evaluator/reviewRoutes');
 
 // ==============================================================================
 // Route Mounts
@@ -26,6 +28,8 @@ router.use('/profile', proponentProfileRoutes);
 
 // Call for Proposals Module
 router.use('/calls', callRoutes);
+router.use('/letters', letterRoutes);
+router.use('/evaluator/reviews', evaluatorReviewRoutes);
 
 // Future Domain Mounts:
 // router.use('/rpdu', rpduRoutes);
