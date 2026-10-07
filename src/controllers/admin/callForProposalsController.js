@@ -66,8 +66,21 @@ const formatCall = (row) => {
     rejectedCount,
     publicNotice: row.public_notice || row.closure_reason || null,
     closureReason: row.public_notice || row.closure_reason || null,
-    createdAt: row.created_at,
-    updatedAt: row.created_at,
+    createdBy: row.created_by || null,
+    creatorName: (() => {
+      if (row.creator_name) return row.creator_name;
+      if (row.creator) {
+        const c = Array.isArray(row.creator) ? row.creator[0] : row.creator;
+        if (c) {
+          const fullName = [c.first_name, c.last_name].filter(Boolean).join(' ').trim();
+          return fullName || c.email || c.name || null;
+        }
+      }
+      return null;
+    })(),
+    creator: row.creator || null,
+    createdAt: row.created_at || new Date().toISOString(),
+    updatedAt: row.created_at || new Date().toISOString(),
   };
 };
 
@@ -79,7 +92,7 @@ const getCalls = async (req, res, next) => {
     const client = req.scopedSupabase || supabase;
     const { data, error } = await client
       .from('call_for_proposals')
-      .select('*, concept_proposals(id, status)')
+      .select('*, concept_proposals(id, status), creator:users(id, first_name, last_name, email, role)')
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -106,7 +119,7 @@ const getCallById = async (req, res, next) => {
     const client = req.scopedSupabase || supabase;
     const { data, error } = await client
       .from('call_for_proposals')
-      .select('*, concept_proposals(id, status)')
+      .select('*, concept_proposals(id, status), creator:users(id, first_name, last_name, email, role)')
       .eq('id', id)
       .single();
 
@@ -229,7 +242,7 @@ const createCall = async (req, res, next) => {
     let insertRes = await client
       .from('call_for_proposals')
       .insert(payload)
-      .select('*, concept_proposals(id, status)')
+      .select('*, concept_proposals(id, status), creator:users(id, first_name, last_name, email, role)')
       .single();
 
     // If memo or priority_topics columns don't exist yet in PostgreSQL, retry gracefully
@@ -243,7 +256,7 @@ const createCall = async (req, res, next) => {
       insertRes = await client
         .from('call_for_proposals')
         .insert(payload)
-        .select('*, concept_proposals(id, status)')
+        .select('*, concept_proposals(id, status), creator:users(id, first_name, last_name, email, role)')
         .single();
     }
 
