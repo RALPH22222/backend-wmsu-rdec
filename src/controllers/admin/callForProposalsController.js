@@ -51,13 +51,13 @@ const formatCall = (row) => {
     priorityAreas: Array.isArray(row.priority_topics) && row.priority_topics.length > 0
       ? row.priority_topics.flatMap((t) => Array.isArray(t.subtopics) ? t.subtopics : (t.subtopic ? [t.subtopic] : []))
       : [
-          'Biology',
-          'Chemistry',
-          'Physics',
-          'Mathematics',
-          'Food Security',
-          'Conservation and Protection',
-        ],
+        'Biology',
+        'Chemistry',
+        'Physics',
+        'Mathematics',
+        'Food Security',
+        'Conservation and Protection',
+      ],
     eligibleRoles: ['Regular Faculty', 'Tenured Research Staff', 'College Deans'],
     requiredForms: ['Concept Proposal Form', 'Dean Endorsement Letter', 'Curriculum Vitae'],
     submissionCount,
@@ -285,7 +285,7 @@ const createCall = async (req, res, next) => {
       if (flatRows.length > 0) {
         try {
           await client.from('priority_topics').insert(flatRows);
-        } catch {}
+        } catch { }
       }
     }
 
@@ -463,7 +463,7 @@ const updateCall = async (req, res, next) => {
         if (flatRows.length > 0) {
           await client.from('priority_topics').insert(flatRows);
         }
-      } catch {}
+      } catch { }
     }
 
     return res.json({
