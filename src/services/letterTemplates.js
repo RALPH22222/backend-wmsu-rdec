@@ -1,6 +1,7 @@
 const CODES = Object.freeze({
   screening: 'WMSU-RPDU-LET-001.01',
   invitation: 'WMSU-RPDU-LET-003.00',
+  certificate: 'WMSU-RPDU-CERT-001.00',
 });
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -20,14 +21,18 @@ const renderLetter = ({ templateCode, title, recipient, letterDate, signatories,
   const director = escapeHtml(signatories.director);
   const vicePresident = escapeHtml(signatories.vicePresident);
   const isScreening = templateCode === CODES.screening;
-  if (!isScreening && templateCode !== CODES.invitation) throw new Error('Unknown letter template');
+  const isCertificate = templateCode === CODES.certificate;
+  if (!Object.values(CODES).includes(templateCode)) throw new Error('Unknown letter template');
   const signatureBlock = (person, role, signature) => `<div class="signatory">${signature ? `<img class="signature-image" src="${escapeHtml(signature)}" alt="">` : ''}<strong>${person}</strong><p>${role}</p></div>`;
 
   const result = screeningDecision === 'PASS' ? 'PASSED' : 'DID NOT PASS';
   const resultMessage = screeningDecision === 'PASS'
     ? 'You may now proceed with the preparation and submission of the full detailed research proposal using the prescribed institutional template.'
     : `The proposal is not endorsed to proceed to the detailed-proposal stage at this time.${screeningReason ? ` The recorded screening feedback is: ${escapeHtml(screeningReason)}` : ''}`;
-  const body = isScreening ? `
+  const body = isCertificate ? `
+    <h1 style="text-align:center;font-size:18pt;margin:18mm 0">CERTIFICATE OF TECHNICAL REVIEW</h1>
+    <p>This is to certify that the study proposal for institutional grant entitled <strong>“${project}”</strong> has been granted Technical Review Clearance by the RPDU Technical Working Group (TWG). Further, this paper was revised by the proponents in accordance with the recommendations of the TWG.</p>
+    <p>This certification is issued on ${date} at the RPDU, University Research Center, Western Mindanao State University, Zamboanga City, Philippines.</p>` : isScreening ? `
     <p>Greetings!</p>
     <p>This has reference to your concept proposal entitled “${project}” submitted to the Research Development and Evaluation Center (RDEC) for possible funding.</p>
     <p>The proposal underwent preliminary screening and validation by the Research Project Development Unit. We are writing to inform you that your proposal <strong>${result}</strong> the preliminary screening.</p>
@@ -44,9 +49,11 @@ const renderLetter = ({ templateCode, title, recipient, letterDate, signatories,
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(templateCode)}</title><style>
     @page{size:A4;margin:18mm 20mm}body{font:10.5pt/1.4 Georgia,'Times New Roman',serif;color:#171717;max-width:170mm;margin:0 auto;padding:18mm 20mm;background:white}header{display:grid;grid-template-columns:18mm 1fr 18mm;align-items:center;gap:5mm;margin-bottom:16mm;text-align:center;font:9pt/1.35 Arial,sans-serif}header img{display:block;width:18mm;height:18mm;object-fit:contain}header strong{display:block;font-size:11pt;letter-spacing:.04em}p{margin:0 0 .8em}ul{padding-left:2em;margin-top:0}.signature{margin-top:10mm}.signatory{margin-top:8mm}.signature-image{display:block;width:50mm;height:12mm;margin:0 0 -1mm 3mm;object-fit:contain;object-position:left bottom}.signature strong{display:block;width:max-content;min-width:55mm;padding:0 3mm 1mm;border-bottom:1px solid #171717;font-weight:700;text-transform:uppercase}.note{margin-top:6mm}@media print{body{padding:0;max-width:none}}
-  </style></head><body><header><img src="/WMSU.png" alt="WMSU seal"><div>Research Project Development Unit<br>Office of the Vice President for Research, Extension Services &amp; External Linkages<strong>WESTERN MINDANAO STATE UNIVERSITY</strong></div><img src="/RDEC-WMSU.png" alt="RDEC seal"></header>
-    <p>Date: ${date}</p><br><p>${name}<br>Western Mindanao State University</p><br><p>Dear ${name}:</p>
-    ${body}<div class="signature"><p>Respectfully yours,</p>${signatureBlock(coordinator, 'Coordinator, RPDU', signatures.coordinator)}<p class="note">${isScreening ? 'Noted:' : 'Noted by:'}</p>${signatureBlock(director, 'Director, RDEC', signatures.director)}${isScreening ? signatureBlock(vicePresident, 'Vice President, RESEL', signatures.vicePresident) : ''}</div>
+    ${isCertificate ? '@media screen and (max-width:600px){body{padding:6mm}header{grid-template-columns:10mm 1fr 10mm;gap:2mm;margin-bottom:6mm;font-size:7pt}header img{width:10mm;height:10mm}header strong{font-size:8pt}h1{font-size:14pt!important;margin:8mm 0!important}.signature strong{width:auto;min-width:0}}' : ''}
+  </style></head><body><header><img src="/WMSU.png" alt="WMSU seal"><div>Research Project Development Unit<br>${isCertificate ? 'Research Development and Evaluation Center<br>' : ''}Office of the Vice President for Research, Extension Services &amp; External Linkages<strong>WESTERN MINDANAO STATE UNIVERSITY</strong></div><img src="/RDEC-WMSU.png" alt="RDEC seal"></header>
+    ${isCertificate ? '' : `<p>Date: ${date}</p><br><p>${name}<br>Western Mindanao State University</p><br><p>Dear ${name}:</p>`}
+    ${body}<div class="signature">${isCertificate ? signatureBlock(coordinator, 'Coordinator, Research Project Development Unit', signatures.coordinator) : `<p>Respectfully yours,</p>${signatureBlock(coordinator, 'Coordinator, RPDU', signatures.coordinator)}<p class="note">${isScreening ? 'Noted:' : 'Noted by:'}</p>${signatureBlock(director, 'Director, RDEC', signatures.director)}${isScreening ? signatureBlock(vicePresident, 'Vice President, RESEL', signatures.vicePresident) : ''}`}</div>
+    ${isCertificate ? `<footer style="margin-top:24mm;font:8pt/1.5 Arial,sans-serif;text-align:center"><p>2nd Floor, University Research Center Bldg., Normal Rd., Baliwasan, Zamboanga City, Philippines<br>E-mail: rdec.wmsu@gmail.com / Tel. No. (062) 955-4814</p><p>${CODES.certificate}</p></footer>` : ''}
   </body></html>`;
 };
 

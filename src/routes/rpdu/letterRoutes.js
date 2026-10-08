@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const supabase = require('../../config/supabase');
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
 const { CODES, fullName, renderLetter } = require('../../services/letterTemplates');
+const { clearanceProblem } = require('../../services/technicalClearance');
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -84,11 +85,13 @@ router.get('/sources', async (req, res, next) => {
     const screenings = await rows(db.from('preliminary_screenings').select('proposal_id,decision,rejection_reason,reviewed_at').order('reviewed_at', { ascending: false }).limit(200));
     if (!screenings.length) return res.json({ success: true, data: [] });
     const screenedIds = screenings.map((item) => item.proposal_id);
-    const [concepts, details, reviews, issued] = await Promise.all([
+    const [concepts, details, reviews, issued, revisions, clearances] = await Promise.all([
       rows(db.from('concept_proposals').select('id,title,proponent_id').in('id', screenedIds)),
       rows(db.from('detailed_proposals').select('id,concept_proposal_id,detailed_file_url').in('concept_proposal_id', screenedIds)),
-      rows(db.from('technical_reviews').select('id,detailed_proposal_id,evaluator_id,assessment_file_url,action_sheet_url')),
+      rows(db.from('technical_reviews').select('id,detailed_proposal_id,evaluator_id,status,assessment_file_url,action_sheet_url,updated_at')),
       rows(db.from('official_letters').select('concept_proposal_id,template_code,recipient_id').in('concept_proposal_id', screenedIds)),
+      rows(db.from('proposal_revisions').select('id,detailed_proposal_id,revision_number,revised_file_url,revision_history_file_url,submitted_at').order('revision_number', { ascending: false }).order('submitted_at', { ascending: false }).order('id', { ascending: false })),
+      rows(db.from('technical_clearances').select('detailed_proposal_id')),
     ]);
     const personIds = [...new Set([...concepts.map((item) => item.proponent_id), ...reviews.map((item) => item.evaluator_id)])];
     const people = personIds.length ? await rows(db.from('users').select('id,first_name,middle_name,last_name,suffix').in('id', personIds)) : [];
@@ -99,6 +102,7 @@ router.get('/sources', async (req, res, next) => {
       const assigned = reviews.filter((review) => review.detailed_proposal_id === detail?.id);
       const screening = screenings.find((item) => item.proposal_id === proposal.id);
       const screeningIssued = issued.some((letter) => letter.concept_proposal_id === proposal.id && letter.template_code === CODES.screening);
+      const revision = revisions.find((item) => item.detailed_proposal_id === detail?.id);
       return {
         id: proposal.id,
         title: proposal.title,
@@ -107,6 +111,13 @@ router.get('/sources', async (req, res, next) => {
         screeningDecision: screening?.decision,
         screeningIssued,
         screeningReady: !screeningIssued,
+        certificateReady: screening?.decision === 'PASS' && !clearanceProblem(detail, assigned, revision)
+          && !clearances.some((item) => item.detailed_proposal_id === detail?.id)
+          && !issued.some((letter) => letter.concept_proposal_id === proposal.id && letter.template_code === CODES.certificate),
+        certificateAttachments: revision ? [
+          { label: 'Final revised proposal', url: revision.revised_file_url },
+          { label: 'Revision history', url: revision.revision_history_file_url },
+        ] : [],
         invitationReady: screening?.decision === 'PASS' && screeningIssued && Boolean(detail?.detailed_file_url && assigned.some((review) => !issued.some((letter) => letter.concept_proposal_id === proposal.id && letter.template_code === CODES.invitation && letter.recipient_id === review.evaluator_id))),
         reviewers: detail?.detailed_file_url ? assigned.map((review) => ({
           reviewId: review.id,
@@ -172,7 +183,8 @@ const prepare = async (db, input = {}) => {
     vicePresident: cleanSignature(rawSignatures?.vicePresident),
   };
   const isScreeningLetter = templateCode === CODES.screening;
-  const requiredSignatories = isScreeningLetter
+  const isCertificate = templateCode === CODES.certificate;
+  const requiredSignatories = isCertificate ? [signatories.coordinator] : isScreeningLetter
     ? [signatories.coordinator, signatories.director, signatories.vicePresident]
     : [signatories.coordinator, signatories.director];
   if (requiredSignatories.some((name) => !name || name.length > 120)) {
@@ -185,7 +197,20 @@ const prepare = async (db, input = {}) => {
   if (!concept) throw fail(404, 'Proposal not found.');
   let detail = null;
   let review = null;
-  if (!isScreeningLetter) {
+  let revision = null;
+  let technicalReviews = [];
+  if (isCertificate) {
+    if (input.headApprovalConfirmed !== true) throw fail(409, 'Confirm that the RPDU Head checked the final proposal and revision history and approved all revisions.');
+    detail = await single(db.from('detailed_proposals').select('id,detailed_file_url').eq('concept_proposal_id', concept.id).maybeSingle());
+    if (!detail) throw fail(409, 'A detailed proposal is required.');
+    technicalReviews = await rows(db.from('technical_reviews').select('id,evaluator_id,status,assessment_file_url,action_sheet_url,updated_at').eq('detailed_proposal_id', detail.id).order('id'));
+    revision = await single(db.from('proposal_revisions').select('id,revision_number,revised_file_url,revision_history_file_url,submitted_at').eq('detailed_proposal_id', detail.id)
+      .order('revision_number', { ascending: false }).order('submitted_at', { ascending: false }).order('id', { ascending: false }).limit(1).maybeSingle());
+    const problem = clearanceProblem(detail, technicalReviews, revision);
+    if (problem) throw fail(409, problem);
+    const clearance = await single(db.from('technical_clearances').select('id').eq('detailed_proposal_id', detail.id).maybeSingle());
+    if (clearance) throw fail(409, 'Technical clearance has already been issued for this proposal.');
+  } else if (!isScreeningLetter) {
     const screeningLetter = await single(db.from('official_letters').select('id')
       .eq('concept_proposal_id', concept.id).eq('template_code', CODES.screening).eq('recipient_id', concept.proponent_id).maybeSingle());
     if (!screeningLetter) throw fail(409, 'Issue WMSU-RPDU-LET-001.01 before inviting technical reviewers.');
@@ -195,11 +220,14 @@ const prepare = async (db, input = {}) => {
     review = reviews.find((item) => item.id === reviewId);
     if (!review) throw fail(409, 'Assign this evaluator to the detailed proposal before preparing the invitation.');
   }
-  const recipientId = isScreeningLetter ? concept.proponent_id : review.evaluator_id;
+  const recipientId = templateCode === CODES.invitation ? review.evaluator_id : concept.proponent_id;
   const recipient = await single(db.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', recipientId).maybeSingle());
   if (!recipient || !fullName(recipient).trim()) throw fail(409, 'Recipient name is missing.');
   const letterDate = todayInManila();
-  const attachments = isScreeningLetter ? [] : [{ label: 'Masked detailed proposal', url: detail.detailed_file_url }];
+  const attachments = isCertificate ? [
+    { label: 'Final revised proposal', url: revision.revised_file_url },
+    { label: 'Revision history', url: revision.revision_history_file_url },
+  ] : isScreeningLetter ? [] : [{ label: 'Masked detailed proposal', url: detail.detailed_file_url }];
   const html = renderLetter({
     templateCode, title: concept.title, recipient, letterDate, signatories, signatures,
     screeningDecision: screening.decision, screeningReason: screening.rejection_reason,
@@ -208,6 +236,7 @@ const prepare = async (db, input = {}) => {
     title: concept.title, recipientName: fullName(recipient), signatories, signatures,
     screeningDecision: screening.decision, screeningReason: screening.rejection_reason,
     reviewIds: review ? [review.id] : [], attachments,
+    ...(isCertificate ? { headApprovalConfirmed: true, revision, technicalReviews, detailedProposalId: detail.id, forwardingStatus: 'READY_FOR_REO' } : {}),
   };
   return {
     html, digest: digest(JSON.stringify({ html, variables })), letterDate, recipientId,
@@ -242,16 +271,20 @@ router.post('/issue', async (req, res, next) => {
       rendered_html: letter.html,
       issued_by: req.user.id,
     }).select('id,issued_at').single();
-    if (error) throw fail(503, `Letter could not be issued: ${error.message}`);
+    if (error) throw fail(['23505', '23514'].includes(error.code) ? 409 : 503, `Letter could not be issued: ${error.message}`);
     res.status(201).json({ success: true, data });
   } catch (error) { next(error); }
 });
 
 router.get('/issued', async (req, res, next) => {
   try {
-    const issued = await rows(req.lettersDb.from('official_letters')
+    const { templateCode } = req.query;
+    if (templateCode && !Object.values(CODES).includes(templateCode)) throw fail(400, 'Unknown letter template.');
+    let query = req.lettersDb.from('official_letters')
       .select('id,concept_proposal_id,template_code,template_variables,letter_date,issued_at')
-      .order('issued_at', { ascending: false }).limit(100));
+      .order('issued_at', { ascending: false }).limit(100);
+    if (templateCode) query = query.eq('template_code', templateCode);
+    const issued = await rows(query);
     res.json({ success: true, data: issued });
   } catch (error) { next(error); }
 });
