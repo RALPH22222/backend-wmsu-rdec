@@ -15,6 +15,7 @@ const callRoutes = require('./admin/callRoutes');
 const letterRoutes = require('./rpdu/letterRoutes');
 const screeningRoutes = require('./rpdu/screeningRoutes');
 const evaluatorReviewRoutes = require('./evaluator/reviewRoutes');
+const inceptionRoutes = require('./rpdu/inceptionRoutes');
 
 // ==============================================================================
 // Route Mounts
@@ -30,12 +31,14 @@ router.use('/profile', proponentProfileRoutes);
 router.use('/proponent/concept-proposals', conceptProposalRoutes);
 router.use('/concept-proposals', conceptProposalRoutes);
 
-// Call for Proposals Module
+// Call for Proposals & RPDU Module
 router.use('/calls', callRoutes);
 router.use('/letters', letterRoutes);
 router.use('/screening', screeningRoutes);
 router.use('/proposal-tracking', require('./rpdu/proposalTrackingRoutes'));
 router.use('/evaluator/reviews', evaluatorReviewRoutes);
+router.use('/scheduling', inceptionRoutes);
+router.use('/inception', inceptionRoutes);
 
 // Future Domain Mounts:
 // router.use('/rpdu', rpduRoutes);
