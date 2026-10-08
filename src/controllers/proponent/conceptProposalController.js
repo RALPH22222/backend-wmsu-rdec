@@ -1,6 +1,8 @@
 const path = require('path');
 const fs = require('fs');
+const { randomUUID } = require('node:crypto');
 const supabase = require('../../config/supabase');
+const { getCallWindow } = require('../../utils/callWindow');
 
 const MAX_TITLE_CHARS = 255;
 const MIN_TITLE_CHARS = 5;
@@ -56,7 +58,8 @@ const mapResearchAgenda = (agenda) => {
 const saveFile = async (file, folder, client) => {
   const ext = path.extname(file.originalname).toLowerCase() || '.pdf';
   const cleanName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const filename = `${folder}/${Date.now()}_${cleanName}${ext}`;
+  const safeFilename = `${randomUUID()}_${cleanName}${ext}`;
+  const filename = `${folder}/${safeFilename}`;
 
   // 1. Try uploading to Supabase Storage bucket 'concept-proposals'
   try {
@@ -65,7 +68,7 @@ const saveFile = async (file, folder, client) => {
       .from('concept-proposals')
       .upload(filename, file.buffer, {
         contentType: file.mimetype,
-        upsert: true,
+        upsert: false,
       });
 
     if (!uploadError && uploadData) {
@@ -87,7 +90,6 @@ const saveFile = async (file, folder, client) => {
     fs.mkdirSync(localDir, { recursive: true });
   }
 
-  const safeFilename = `${Date.now()}_${cleanName}${ext}`;
   const localFilePath = path.join(localDir, safeFilename);
   fs.writeFileSync(localFilePath, file.buffer);
 
@@ -106,6 +108,7 @@ const submitConceptProposal = async (req, res, next) => {
     const {
       call_id,
       callId,
+      call_for_proposal_id,
       title,
       research_agenda,
       researchAgenda,
@@ -117,7 +120,14 @@ const submitConceptProposal = async (req, res, next) => {
       endorsement_file_url,
     } = req.body;
 
-    const targetCallId = call_id || callId;
+    const requestedCallId = call_id || callId || call_for_proposal_id;
+    const targetCallId = req.portalAccess?.submissionCallId;
+    if (req.portalAccess?.role !== 'PROPONENT' || !targetCallId) {
+      return res.status(403).json({ success: false, message: 'Only eligible proponents can submit to an open Call for Proposals.' });
+    }
+    if (requestedCallId && requestedCallId !== targetCallId) {
+      return res.status(400).json({ success: false, message: 'The selected submission window is no longer open. Refresh the page before submitting.' });
+    }
     const rawTitle = (title || '').trim();
     const rawAgenda = research_agenda || researchAgenda;
     const rawCustomAgenda = (custom_research_agenda || customResearchAgenda || '').trim();
@@ -148,20 +158,10 @@ const submitConceptProposal = async (req, res, next) => {
       });
     }
 
-    // ==========================================
-    // 2. Call ID Validation
-    // ==========================================
-    if (!targetCallId) {
-      return res.status(400).json({
-        success: false,
-        message: 'Call for Proposals ID (call_id) is required.',
-      });
-    }
-
     // Verify call exists in public.call_for_proposals
     const { data: callData, error: callErr } = await client
       .from('call_for_proposals')
-      .select('id, title, status')
+      .select('id, title, status, start_date, end_date')
       .eq('id', targetCallId)
       .maybeSingle();
 
@@ -172,9 +172,9 @@ const submitConceptProposal = async (req, res, next) => {
       });
     }
 
-    // Verify call is accepting submissions (OPEN or ACTIVE)
-    const callStatus = String(callData.status || '').toUpperCase();
-    if (callStatus === 'CLOSED') {
+    // Check the exact window again; never move a submission to a different call.
+    const callStatus = getCallWindow(callData).status;
+    if (!['OPEN', 'ACTIVE'].includes(callStatus)) {
       return res.status(400).json({
         success: false,
         message: 'This Call for Proposals is currently closed and not accepting new submissions.',
@@ -273,6 +273,12 @@ const submitConceptProposal = async (req, res, next) => {
     // ==========================================
     // 6. Insert Into public.concept_proposals
     // ==========================================
+    const { data: currentCall, error: currentCallError } = await client.from('call_for_proposals')
+      .select('id, status, start_date, end_date').eq('id', targetCallId).maybeSingle();
+    if (currentCallError) throw currentCallError;
+    if (!currentCall || getCallWindow(currentCall).status !== 'OPEN') {
+      return res.status(400).json({ success: false, message: 'This submission window closed before your proposal was saved. No proposal was submitted.' });
+    }
     const insertPayload = {
       call_id: targetCallId,
       proponent_id: userId,
@@ -326,11 +332,21 @@ const getMyProposals = async (req, res, next) => {
     const userId = req.user.id;
     const client = req.scopedSupabase || supabase;
 
-    const { data, error } = await client
+    let query = client
       .from('concept_proposals')
       .select('*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(first_name, last_name, email, departments:department_id(name)), preliminary_screenings(decision, rejection_reason, reviewed_at)')
       .eq('proponent_id', userId)
       .order('submitted_at', { ascending: false });
+    const callId = req.query?.call_id || req.query?.call_for_proposal_id;
+    if (callId) {
+      if (!req.portalAccess.accessibleCallIds.includes(callId)) {
+        return res.status(403).json({ success: false, message: 'You do not have access to this submission window.' });
+      }
+      query = query.eq('call_id', callId);
+    } else {
+      query = query.in('call_id', req.portalAccess.accessibleCallIds);
+    }
+    const { data, error } = await query;
 
     if (error) {
       return res.status(500).json({
@@ -364,11 +380,13 @@ const getProposalById = async (req, res, next) => {
     const { id } = req.params;
     const client = req.scopedSupabase || supabase;
 
-    const { data, error } = await client
+    let query = client
       .from('concept_proposals')
       .select('*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(id, first_name, last_name, email, role, departments:department_id(name)), preliminary_screenings(decision, rejection_reason, reviewed_at)')
-      .eq('id', id)
-      .maybeSingle();
+      .eq('id', id);
+    if (!['ADMIN', 'RPDU'].includes(req.portalAccess?.role)) query = query.eq('proponent_id', userId);
+    if (req.portalAccess?.role === 'PROPONENT') query = query.in('call_id', req.portalAccess.accessibleCallIds);
+    const { data, error } = await query.maybeSingle();
 
     if (error) {
       return res.status(500).json({

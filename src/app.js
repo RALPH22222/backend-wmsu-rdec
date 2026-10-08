@@ -21,6 +21,9 @@ app.use((req, res, next) => {
 });
 
 // Standard middlewares
+// A 15 MB memo expands to roughly 20 MB when encoded as a data URL in JSON.
+app.post('/api/calls', express.json({ limit: '22mb' }));
+app.put('/api/calls/:id', express.json({ limit: '22mb' }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 

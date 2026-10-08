@@ -16,12 +16,18 @@ router.get('/', optionalAuth, getCalls);
 router.get('/:id', optionalAuth, getCallById);
 
 // Mutation routes: protected with authentication
-router.post('/', requireAuth, createCall);
-router.put('/:id', requireAuth, updateCall);
-router.patch('/:id/close', requireAuth, closeCall);
-router.post('/:id/close', requireAuth, closeCall);
-router.patch('/:id/reopen', requireAuth, reopenCall);
-router.post('/:id/reopen', requireAuth, reopenCall);
-router.delete('/:id', requireAuth, deleteCall);
+router.use(requireAuth, (req, res, next) => {
+  if (!['ADMIN', 'RPDU'].includes(req.portalAccess.role)) {
+    return res.status(403).json({ success: false, message: 'RPDU or Admin access required.' });
+  }
+  next();
+});
+router.post('/', createCall);
+router.put('/:id', updateCall);
+router.patch('/:id/close', closeCall);
+router.post('/:id/close', closeCall);
+router.patch('/:id/reopen', reopenCall);
+router.post('/:id/reopen', reopenCall);
+router.delete('/:id', deleteCall);
 
 module.exports = router;

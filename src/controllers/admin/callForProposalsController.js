@@ -1,4 +1,5 @@
 const supabase = require('../../config/supabase');
+const { getCallWindow, parseReopenDates, localDate, localTime, dayStart } = require('../../utils/callWindow');
 
 /**
  * Maps incoming UI status strings to DB enum call_status: ('DRAFT', 'OPEN', 'CLOSED')
@@ -17,9 +18,6 @@ const mapStatusToDb = (status) => {
  */
 const formatCall = (row) => {
   const start = new Date(row.start_date);
-  const end = new Date(row.end_date);
-
-  const dbStatus = row.status ? String(row.status).toUpperCase() : 'OPEN';
   const memoVal = row.memo || row.memo_file_url || null;
 
   const proposals = Array.isArray(row.concept_proposals) ? row.concept_proposals : [];
@@ -34,13 +32,12 @@ const formatCall = (row) => {
     id: row.id,
     code: `CALL-${start.getFullYear()}-${row.id.slice(0, 4).toUpperCase()}`,
     title: row.title,
-    fiscalYear: start.getFullYear(),
-    startDate: row.start_date ? row.start_date.split('T')[0] : '',
-    endDate: row.end_date ? row.end_date.split('T')[0] : '',
-    startTime: row.start_date && row.start_date.includes('T') ? row.start_date.split('T')[1].slice(0, 5) : '08:00',
-    endTime: row.end_date && row.end_date.includes('T') ? row.end_date.split('T')[1].slice(0, 5) : '17:00',
-    status: dbStatus,
-    rawStatus: dbStatus,
+    fiscalYear: Number(localDate(row.start_date).slice(0, 4)),
+    startDate: row.start_date ? localDate(row.start_date) : '',
+    endDate: row.end_date ? localDate(row.end_date) : '',
+    startTime: row.start_date ? localTime(row.start_date) : '08:00',
+    endTime: row.end_date ? localTime(row.end_date) : '17:00',
+    ...getCallWindow(row),
     memo: memoVal,
     memoAttachment: memoVal,
     memoFileUrl: row.memo_file_url || null,
@@ -50,14 +47,7 @@ const formatCall = (row) => {
     priorityTopics: Array.isArray(row.priority_topics) ? row.priority_topics : [],
     priorityAreas: Array.isArray(row.priority_topics) && row.priority_topics.length > 0
       ? row.priority_topics.flatMap((t) => Array.isArray(t.subtopics) ? t.subtopics : (t.subtopic ? [t.subtopic] : []))
-      : [
-        'Biology',
-        'Chemistry',
-        'Physics',
-        'Mathematics',
-        'Food Security',
-        'Conservation and Protection',
-      ],
+      : (Array.isArray(row.priority_areas) ? row.priority_areas : []),
     eligibleRoles: ['Regular Faculty', 'Tenured Research Staff', 'College Deans'],
     requiredForms: ['Concept Proposal Form', 'Dean Endorsement Letter', 'Curriculum Vitae'],
     submissionCount,
@@ -108,15 +98,22 @@ const resolveCallCreators = async (req, calls) => {
   return calls.map((call) => ({ ...call, creator: creatorsById.get(call.created_by) || call.creator }));
 };
 
+const callReadQuery = (req) => {
+  const publicRequest = !req.user;
+  const client = publicRequest ? (supabase.admin || supabase) : (req.scopedSupabase || supabase);
+  const query = client.from('call_for_proposals').select(publicRequest
+    ? 'id, title, description, start_date, end_date, status, created_at, memo, priority_topics, public_notice'
+    : '*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)');
+  // Public reads bypass account RLS only for these published announcement fields.
+  return publicRequest ? query.in('status', ['OPEN', 'CLOSED']) : query;
+};
+
 /**
  * GET /api/calls - List all calls for proposals with proposal count summaries
  */
 const getCalls = async (req, res, next) => {
   try {
-    const client = req.scopedSupabase || supabase;
-    const { data, error } = await client
-      .from('call_for_proposals')
-      .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
+    const { data, error } = await callReadQuery(req)
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -140,10 +137,7 @@ const getCalls = async (req, res, next) => {
 const getCallById = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const client = req.scopedSupabase || supabase;
-    const { data, error } = await client
-      .from('call_for_proposals')
-      .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
+    const { data, error } = await callReadQuery(req)
       .eq('id', id)
       .single();
 
@@ -168,7 +162,7 @@ const getCallById = async (req, res, next) => {
 const createCall = async (req, res, next) => {
   try {
     const client = supabase.admin || req.scopedSupabase || supabase;
-    const { title, description, startDate, endDate, startTime, endTime, status, memo, memoAttachment, memoFileUrl, priorityTopics, priority_topics } = req.body;
+    const { title, description, startDate, endDate, status, memo, memoAttachment, memoFileUrl, priorityTopics, priority_topics } = req.body;
     const memoVal = memo || memoAttachment || memoFileUrl || null;
     const topicsVal = priority_topics || priorityTopics || null;
 
@@ -194,7 +188,7 @@ const createCall = async (req, res, next) => {
       });
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = localDate(Date.now());
     const startDayStr = String(startDate).split('T')[0];
     if (startDayStr < todayStr) {
       return res.status(400).json({
@@ -211,8 +205,8 @@ const createCall = async (req, res, next) => {
       });
     }
 
-    const startIso = new Date(`${startDate}T${startTime || '08:00'}:00`).toISOString();
-    const endIso = new Date(`${endDate}T${endTime || '17:00'}:00`).toISOString();
+    const startIso = new Date(`${startDate}T00:00:00+08:00`).toISOString();
+    const endIso = new Date(`${endDate}T23:59:59.999+08:00`).toISOString();
     const dbStatus = mapStatusToDb(status);
 
     // Rule: Only 1 Call for Proposals can be OPEN at a time
@@ -220,13 +214,14 @@ const createCall = async (req, res, next) => {
       const { data: openCalls } = await client
         .from('call_for_proposals')
         .select('id, title')
-        .in('status', ['OPEN', 'ACTIVE', 'open', 'active'])
+        .eq('status', 'OPEN')
+        .gte('end_date', dayStart())
         .limit(1);
 
       if (openCalls && openCalls.length > 0) {
         return res.status(400).json({
           success: false,
-          message: `Only one Call for Proposals can be active at a time. "${openCalls[0].title}" is currently open. Please close it first or save as DRAFT.`,
+          message: `Only one Call for Proposals can be active at a time. "${openCalls[0].title}" is open or scheduled to open. Please close it first or save as DRAFT.`,
         });
       }
     }
@@ -236,7 +231,7 @@ const createCall = async (req, res, next) => {
       const { data: draftCalls, count: draftCount } = await client
         .from('call_for_proposals')
         .select('id', { count: 'exact' })
-        .in('status', ['DRAFT', 'draft']);
+        .eq('status', 'DRAFT');
 
       const totalDrafts = typeof draftCount === 'number' ? draftCount : (draftCalls?.length || 0);
       if (totalDrafts >= 4) {
@@ -331,10 +326,20 @@ const updateCall = async (req, res, next) => {
   try {
     const { id } = req.params;
     const client = supabase.admin || req.scopedSupabase || supabase;
-    const { title, description, startDate, endDate, startTime, endTime, status, memo, memoAttachment, memoFileUrl, priorityTopics, priority_topics, publicNotice, public_notice, closureReason } = req.body;
-    const memoVal = memo || memoAttachment || memoFileUrl;
+    const { title, description, startDate, endDate, status, memo, memoAttachment, memoFileUrl, priorityTopics, priority_topics, publicNotice, public_notice, closureReason } = req.body;
+    const memoVal = memo ?? memoAttachment ?? memoFileUrl;
     const topicsVal = priority_topics !== undefined ? priority_topics : priorityTopics;
     const noticeVal = public_notice !== undefined ? public_notice : (publicNotice !== undefined ? publicNotice : closureReason);
+
+    const { data: existing, error: existingError } = await client.from('call_for_proposals')
+      .select('*').eq('id', id).single();
+    if (existingError || !existing) return res.status(404).json({ success: false, message: 'Call not found.' });
+    const window = getCallWindow(existing);
+    const changesDates = (startDate && startDate !== localDate(existing.start_date))
+      || (endDate && endDate !== localDate(existing.end_date));
+    if (window.status === 'CLOSED' && status && !['CLOSED', mapStatusToDb(existing.status)].includes(mapStatusToDb(status))) {
+      return res.status(400).json({ success: false, message: 'Use Reopen Call to open a new submission window.' });
+    }
 
     if (title && title.trim().length > 150) {
       return res.status(400).json({
@@ -357,9 +362,9 @@ const updateCall = async (req, res, next) => {
       });
     }
 
-    if (startDate && endDate) {
-      const startDayStr = String(startDate).split('T')[0];
-      const endDayStr = String(endDate).split('T')[0];
+    if (startDate || endDate) {
+      const startDayStr = startDate ? String(startDate).split('T')[0] : localDate(existing.start_date);
+      const endDayStr = endDate ? String(endDate).split('T')[0] : localDate(existing.end_date);
       if (endDayStr < startDayStr) {
         return res.status(400).json({
           success: false,
@@ -380,29 +385,30 @@ const updateCall = async (req, res, next) => {
     if (noticeVal !== undefined) {
       updates.public_notice = noticeVal.trim();
     }
-    if (startDate) {
-      updates.start_date = new Date(`${startDate}T${startTime || '08:00'}:00`).toISOString();
+    if (startDate && startDate !== localDate(existing.start_date)) {
+      updates.start_date = new Date(`${startDate}T00:00:00+08:00`).toISOString();
     }
-    if (endDate) {
-      updates.end_date = new Date(`${endDate}T${endTime || '17:00'}:00`).toISOString();
+    if (endDate && endDate !== localDate(existing.end_date)) {
+      updates.end_date = new Date(`${endDate}T23:59:59.999+08:00`).toISOString();
     }
     if (status) {
-      const targetStatus = mapStatusToDb(status);
+      const targetStatus = window.status === 'CLOSED' && !window.scheduledOpen ? 'CLOSED' : mapStatusToDb(status);
       updates.status = targetStatus;
 
       // Rule: Only 1 Call for Proposals can be OPEN at a time
-      if (targetStatus === 'OPEN') {
+      if (targetStatus === 'OPEN' && (!['OPEN', 'ACTIVE'].includes(String(existing.status).toUpperCase()) || changesDates)) {
         const { data: openCalls } = await client
           .from('call_for_proposals')
           .select('id, title')
-          .in('status', ['OPEN', 'ACTIVE', 'open', 'active'])
+          .eq('status', 'OPEN')
+          .gte('end_date', dayStart())
           .neq('id', id)
           .limit(1);
 
         if (openCalls && openCalls.length > 0) {
           return res.status(400).json({
             success: false,
-            message: `Only one Call for Proposals can be active at a time. "${openCalls[0].title}" is currently open. Please close it first.`,
+            message: `Only one Call for Proposals can be active at a time. "${openCalls[0].title}" is open or scheduled to open. Please close it first.`,
           });
         }
       }
@@ -412,7 +418,7 @@ const updateCall = async (req, res, next) => {
         const { data: draftCalls, count: draftCount } = await client
           .from('call_for_proposals')
           .select('id', { count: 'exact' })
-          .in('status', ['DRAFT', 'draft'])
+          .eq('status', 'DRAFT')
           .neq('id', id);
 
         const totalDrafts = typeof draftCount === 'number' ? draftCount : (draftCalls?.length || 0);
@@ -424,6 +430,9 @@ const updateCall = async (req, res, next) => {
         }
       }
     }
+
+    // Date edits do not reopen a manually closed or expired submission window.
+    if (window.status === 'CLOSED' && !window.scheduledOpen) updates.status = 'CLOSED';
 
     let updateRes = await client
       .from('call_for_proposals')
@@ -577,38 +586,58 @@ const closeCall = async (req, res, next) => {
 };
 
 /**
- * PATCH /api/calls/:id/reopen - Reopen submission window with new deadline
+ * PATCH /api/calls/:id/reopen - Schedule a new submission window
  */
 const reopenCall = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { newEndDate } = req.body;
+    const { newStartDate, newEndDate } = req.body || {};
     const client = supabase.admin || req.scopedSupabase || supabase;
 
+    const { data: viewer, error: viewerError } = await client.from('users').select('role').eq('id', req.user.id).maybeSingle();
+    if (viewerError) throw viewerError;
+    if (!viewer || !['ADMIN', 'RPDU'].includes(viewer.role)) {
+      return res.status(403).json({ success: false, message: 'RPDU or Admin access required.' });
+    }
+    const { data: existing, error: existingError } = await client.from('call_for_proposals').select('*').eq('id', id).single();
+    if (existingError || !existing) return res.status(404).json({ success: false, message: 'Call not found.' });
+    const existingWindow = getCallWindow(existing);
+    if (existingWindow.status !== 'CLOSED' || existingWindow.scheduledOpen) {
+      return res.status(400).json({ success: false, message: 'Only a closed call can be reopened. Cancel a scheduled opening first.' });
+    }
+    let dates;
+    try {
+      dates = parseReopenDates(newStartDate, newEndDate);
+    } catch (error) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+
     // Rule: Only 1 Call for Proposals can be OPEN at a time
-    const { data: openCalls } = await client
+    const { data: openCalls, error: openError } = await client
       .from('call_for_proposals')
       .select('id, title')
-      .in('status', ['OPEN', 'ACTIVE', 'open', 'active'])
+      .eq('status', 'OPEN')
+      .gte('end_date', dayStart())
       .neq('id', id)
       .limit(1);
 
+    if (openError) throw openError;
     if (openCalls && openCalls.length > 0) {
       return res.status(400).json({
         success: false,
-        message: `Only one Call for Proposals can be active at a time. "${openCalls[0].title}" is currently open. Please close it first.`,
+        message: `Only one Call for Proposals can be active at a time. "${openCalls[0].title}" is open or scheduled to open. Please close it first.`,
       });
     }
 
-    const updates = { status: 'OPEN' };
-    if (newEndDate) {
-      updates.end_date = new Date(`${newEndDate}T17:00:00`).toISOString();
-    }
+    // OPEN records the published schedule; getCallWindow reports CLOSED until its start.
+    const updates = { status: 'OPEN', ...dates };
 
     const { data, error } = await client
       .from('call_for_proposals')
       .update(updates)
       .eq('id', id)
+      .eq('status', existing.status)
+      .eq('end_date', existing.end_date)
       .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)')
       .single();
 
@@ -622,7 +651,7 @@ const reopenCall = async (req, res, next) => {
 
     return res.json({
       success: true,
-      message: 'Call window reopened successfully',
+      message: 'New submission window saved successfully',
       data: formatCall(data),
     });
   } catch (err) {
@@ -637,6 +666,13 @@ const deleteCall = async (req, res, next) => {
   try {
     const { id } = req.params;
     const client = supabase.admin || req.scopedSupabase || supabase;
+
+    const { data: submissions, error: submissionsError } = await client.from('concept_proposals')
+      .select('id').eq('call_id', id).limit(1);
+    if (submissionsError) throw submissionsError;
+    if (submissions?.length) {
+      return res.status(409).json({ success: false, message: 'A call with existing submissions cannot be deleted. Close the window to preserve its submissions.' });
+    }
 
     const { error } = await client
       .from('call_for_proposals')

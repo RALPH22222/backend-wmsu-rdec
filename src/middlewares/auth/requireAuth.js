@@ -1,5 +1,6 @@
 const supabase = require('../../config/supabase');
 const { createClient } = require('@supabase/supabase-js');
+const { getPortalAccess } = require('../../utils/portalAccess');
 
 /**
  * Creates a scoped Supabase client with the user's JWT so RLS policies (auth.uid() = id) apply
@@ -52,6 +53,14 @@ const requireAuth = async (req, res, next) => {
     req.user = user;
     req.accessToken = token;
     req.scopedSupabase = getScopedSupabase(token);
+    req.portalAccess = await getPortalAccess(supabase.admin || req.scopedSupabase, user.id);
+    if (!req.portalAccess.allowed) {
+      return res.status(403).json({
+        success: false,
+        code: 'CALL_WINDOW_ACCESS_DENIED',
+        message: 'Sign-in is available to eligible proponents during an open call, or to proponents with an existing submission in a closed window.',
+      });
+    }
     next();
   } catch (err) {
     return res.status(500).json({

@@ -69,7 +69,7 @@ const getProfile = async (req, res, next) => {
 
     return res.json({
       success: true,
-      data: profile
+      data: { ...profile, portal_access: req.portalAccess }
     });
   } catch (err) {
     next(err);
