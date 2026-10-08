@@ -21,7 +21,7 @@ const formatCall = (row) => {
   const memoVal = row.memo || row.memo_file_url || null;
 
   const proposals = Array.isArray(row.concept_proposals) ? row.concept_proposals : [];
-  const submissionCount = proposals.length;
+  const submissionCount = row.submission_count ?? proposals.length;
   const acceptedCount = proposals.filter((p) => p.status === 'ACCEPTED' || p.status === 'PASSED').length;
   const underReviewCount = proposals.filter(
     (p) => p.status === 'SUBMITTED' || p.status === 'UNDER_REVIEW' || p.status === 'PENDING'
@@ -74,11 +74,11 @@ const formatCall = (row) => {
   };
 };
 
-// The viewer can read a call while RLS hides its creator's user record.
-// Resolve only names attached to visible calls, after checking the viewer's role.
-const resolveCallCreators = async (req, calls) => {
+// RLS can hide creator records and submissions belonging to other proponents.
+// Resolve names and exact submission totals only for staff and visible calls.
+const resolveCallSummaries = async (req, calls) => {
   const creatorIds = [...new Set(calls.map((call) => call.created_by).filter(Boolean))];
-  if (!req.user || !supabase.admin || !creatorIds.length) return calls;
+  if (!req.user || !supabase.admin || !calls.length) return calls;
 
   const { data: viewer, error: viewerError } = await supabase.admin
     .from('users')
@@ -88,14 +88,26 @@ const resolveCallCreators = async (req, calls) => {
   if (viewerError) throw viewerError;
   if (!viewer || !['ADMIN', 'RPDU'].includes(viewer.role)) return calls;
 
-  const { data: creators, error } = await supabase.admin
+  const totals = await Promise.all(calls.map(async (call) => {
+    const { count, error } = await supabase.admin.from('concept_proposals')
+      .select('id', { count: 'exact', head: true })
+      .eq('call_id', call.id);
+    if (error) throw error;
+    return count ?? 0;
+  }));
+
+  const { data: creators, error } = creatorIds.length ? await supabase.admin
     .from('users')
     .select('id, first_name, middle_name, last_name, suffix')
-    .in('id', creatorIds);
+    .in('id', creatorIds) : { data: [], error: null };
   if (error) throw error;
 
   const creatorsById = new Map((creators || []).map((creator) => [creator.id, creator]));
-  return calls.map((call) => ({ ...call, creator: creatorsById.get(call.created_by) || call.creator }));
+  return calls.map((call, index) => ({
+    ...call,
+    submission_count: totals[index],
+    creator: creatorsById.get(call.created_by) || call.creator,
+  }));
 };
 
 const callReadQuery = (req) => {
@@ -124,7 +136,7 @@ const getCalls = async (req, res, next) => {
       });
     }
 
-    const formatted = (await resolveCallCreators(req, data || [])).map(formatCall);
+    const formatted = (await resolveCallSummaries(req, data || [])).map(formatCall);
     return res.json({ success: true, data: formatted });
   } catch (err) {
     next(err);
@@ -149,7 +161,7 @@ const getCallById = async (req, res, next) => {
       });
     }
 
-    const [call] = await resolveCallCreators(req, [data]);
+    const [call] = await resolveCallSummaries(req, [data]);
     return res.json({ success: true, data: formatCall(call) });
   } catch (err) {
     next(err);

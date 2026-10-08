@@ -1,4 +1,4 @@
-const TIME_ZONE = 'Asia/Manila';
+ const TIME_ZONE = 'Asia/Manila';
 
 const localDate = (value) => new Date(value).toLocaleDateString('en-CA', { timeZone: TIME_ZONE });
 const localTime = (value) => new Date(value).toLocaleTimeString('en-GB', {

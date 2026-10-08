@@ -34,6 +34,7 @@ router.use('/concept-proposals', conceptProposalRoutes);
 router.use('/calls', callRoutes);
 router.use('/letters', letterRoutes);
 router.use('/screening', screeningRoutes);
+router.use('/proposal-tracking', require('./rpdu/proposalTrackingRoutes'));
 router.use('/evaluator/reviews', evaluatorReviewRoutes);
 
 // Future Domain Mounts:
