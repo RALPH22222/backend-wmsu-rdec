@@ -290,7 +290,7 @@ const submitConceptProposal = async (req, res, next) => {
     const { data: insertedProposal, error: insertErr } = await client
       .from('concept_proposals')
       .insert(insertPayload)
-      .select('*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(id, first_name, last_name, email)')
+      .select('*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(id, first_name, last_name, email, departments:department_id(name))')
       .single();
 
     if (insertErr) {
@@ -328,7 +328,7 @@ const getMyProposals = async (req, res, next) => {
 
     const { data, error } = await client
       .from('concept_proposals')
-      .select('*, call:call_for_proposals(id, title, status, start_date, end_date)')
+      .select('*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(first_name, last_name, email, departments:department_id(name)), preliminary_screenings(decision, rejection_reason, reviewed_at)')
       .eq('proponent_id', userId)
       .order('submitted_at', { ascending: false });
 
@@ -366,7 +366,7 @@ const getProposalById = async (req, res, next) => {
 
     const { data, error } = await client
       .from('concept_proposals')
-      .select('*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(id, first_name, last_name, email, role)')
+      .select('*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(id, first_name, last_name, email, role, departments:department_id(name)), preliminary_screenings(decision, rejection_reason, reviewed_at)')
       .eq('id', id)
       .maybeSingle();
 
