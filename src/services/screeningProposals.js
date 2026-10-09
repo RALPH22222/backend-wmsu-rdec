@@ -1,0 +1,88 @@
+const { localDate, localTime } = require('../utils/callWindow');
+
+const one = (value) => Array.isArray(value) ? value[0] : value;
+const name = (person) => person ? [person.first_name, person.middle_name, person.last_name, person.suffix].filter(Boolean).join(' ') : '';
+const attachment = (url, category, fallback) => {
+  if (!url) return null;
+  let filename = fallback;
+  try { filename = decodeURIComponent(new URL(url, 'http://localhost').pathname.split('/').pop()) || fallback; } catch { }
+  const type = filename.match(/\.([a-z0-9]+)$/i)?.[1].toUpperCase() || 'File';
+  return { name: filename, size: '', type, dataUrl: url, category };
+};
+
+const formatScreeningProposal = (proposal) => {
+  const person = one(proposal.proponent);
+  const screening = one(proposal.screening);
+  const department = one(person?.departments)?.name || 'Not provided';
+  const submitted = proposal.submitted_at;
+  return {
+    id: proposal.id,
+    proponentId: proposal.proponent_id,
+    code: `CP-${submitted ? localDate(submitted).slice(0, 4) : 'WMSU'}-${proposal.id.slice(0, 8).toUpperCase()}`,
+    title: proposal.title,
+    callId: proposal.call_id,
+    callTitle: one(proposal.call)?.title || 'Call for Proposals',
+    leadInvestigator: name(person) || 'Unknown proponent',
+    leadInvestigatorEmail: person?.email || '',
+    college: person?.college_department || department,
+    department,
+    submittedAt: submitted ? localDate(submitted) : '',
+    submittedTime: submitted ? localTime(submitted) : '',
+    submittedTimestamp: submitted || null,
+    screeningStatus: screening?.decision === 'PASS' ? 'passed' : screening?.decision === 'FAIL' ? 'failed' : 'pending',
+    budgetRequested: Number(proposal.proposed_budget || 0),
+    thematicArea: proposal.custom_research_agenda || proposal.research_agenda || 'Not provided',
+    durationMonths: 0,
+    executiveSummary: '',
+    objectives: [],
+    expectedOutputs: {},
+    methodologySummary: '',
+    criteriaChecklist: {
+      eligibleProponent: person?.is_eligible_to_submit === true,
+      withinBudgetCap: false,
+      alignedPriority: false,
+      requiredFormsAttached: Boolean(proposal.concept_paper_file_url && proposal.endorsement_file_url),
+    },
+    attachments: [
+      attachment(proposal.concept_paper_file_url, 'concept_proposal', 'Concept Proposal'),
+      attachment(proposal.endorsement_file_url, 'endorsement_pdf', 'Endorsement Form'),
+    ].filter(Boolean),
+    screeningRemarks: screening?.rejection_reason || '',
+    failureReasons: screening?.decision === 'FAIL' && screening.rejection_reason ? [screening.rejection_reason] : [],
+    screenedBy: name(one(screening?.reviewer)) || undefined,
+    screenedAt: screening?.reviewed_at ? localDate(screening.reviewed_at) : undefined,
+    screenedTimestamp: screening?.reviewed_at || null,
+  };
+};
+
+const selection = `
+  id,call_id,proponent_id,title,research_agenda,custom_research_agenda,proposed_budget,
+  submitted_at,concept_paper_file_url,endorsement_file_url,
+  call:call_for_proposals(title),
+  proponent:users!concept_proposals_proponent_id_fkey(
+    first_name,middle_name,last_name,suffix,email,college_department,is_eligible_to_submit,
+    departments:department_id(name)
+  ),
+  screening:preliminary_screenings(
+    decision,rejection_reason,reviewed_at,
+    reviewer:users!preliminary_screenings_reviewed_by_fkey(first_name,middle_name,last_name,suffix)
+  )
+`;
+
+const fetchScreeningProposals = async (db, id) => {
+  if (id) {
+    const { data, error } = await db.from('concept_proposals').select(selection).eq('id', id).maybeSingle();
+    if (error) throw error;
+    return data ? formatScreeningProposal(data) : null;
+  }
+  const proposals = [];
+  for (let offset = 0; ; offset += 200) {
+    const { data, error } = await db.from('concept_proposals').select(selection)
+      .order('submitted_at', { ascending: false }).order('id').range(offset, offset + 199);
+    if (error) throw error;
+    proposals.push(...(data || []).map(formatScreeningProposal));
+    if (!data || data.length < 200) return proposals;
+  }
+};
+
+module.exports = { fetchScreeningProposals, formatScreeningProposal };
