@@ -25,37 +25,30 @@ const saveContractFile = async (file, folder = 'notarized-contracts') => {
   const safeFilename = `${crypto.randomUUID()}_${cleanName}${ext}`;
   const filename = `${folder}/${safeFilename}`;
 
-  try {
-    const admin = client();
-    const { data: uploadData, error: uploadError } = await admin.storage
-      .from('concept-proposals')
-      .upload(filename, file.buffer, {
-        contentType: file.mimetype,
-        upsert: false,
-      });
+  const admin = client();
+  const bucketName = 'institutional';
 
-    if (!uploadError && uploadData) {
-      const { data: publicUrlData } = admin.storage
-        .from('concept-proposals')
-        .getPublicUrl(filename);
+  const { error: uploadError } = await admin.storage
+    .from(bucketName)
+    .upload(filename, file.buffer, {
+      contentType: file.mimetype || 'application/pdf',
+      upsert: true,
+    });
 
-      if (publicUrlData && publicUrlData.publicUrl) {
-        return publicUrlData.publicUrl;
-      }
-    }
-  } catch (storageErr) {
-    console.warn('Supabase storage upload failed, saving to local disk fallback:', storageErr.message);
+  if (uploadError) {
+    throw fail(500, `Storage upload failed: ${uploadError.message}`);
   }
 
-  const localDir = path.join(__dirname, '../../../public/uploads/notarized-contracts');
-  if (!fs.existsSync(localDir)) {
-    fs.mkdirSync(localDir, { recursive: true });
+  // Generate secure cloud URL (signed for 5 years)
+  const { data: signedData, error: signError } = await admin.storage
+    .from(bucketName)
+    .createSignedUrl(filename, 60 * 60 * 24 * 365 * 5);
+
+  if (signError || !signedData?.signedUrl) {
+    throw fail(500, `Could not generate secure document URL: ${signError?.message || 'Unknown error'}`);
   }
 
-  const localFilePath = path.join(localDir, safeFilename);
-  fs.writeFileSync(localFilePath, file.buffer);
-
-  return `/uploads/notarized-contracts/${safeFilename}`;
+  return signedData.signedUrl;
 };
 
 const router = express.Router();
@@ -417,12 +410,7 @@ router.post('/mine/contracts/preview', async (req, res, next) => {
       contractData: finalContractData,
     });
 
-    if (existingPsc) {
-      await db.from('professional_service_contracts').update({
-        contract_file_url: html,
-      }).eq('id', existingPsc.id);
-    }
-
+    // Proponent preview generates on-the-fly without mutating RPDU's issued contract record
     res.json({
       success: true,
       data: {
@@ -495,12 +483,7 @@ router.post('/mine/contracts/download-pdf', async (req, res, next) => {
       contractData: finalContractData,
     });
 
-    if (existingPsc) {
-      await db.from('professional_service_contracts').update({
-        contract_file_url: html,
-      }).eq('id', existingPsc.id);
-    }
-
+    // Proponent PDF download generates on-the-fly without mutating RPDU's issued contract record
     const pdfBuffer = await generatePdfFromHtml(html);
     const filename = `${finalContractData.contractNumber || 'PSC'}-Pre-Filled-Contract.pdf`;
 
