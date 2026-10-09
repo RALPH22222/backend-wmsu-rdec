@@ -52,7 +52,7 @@ const renderLetter = ({
   title,
   recipient,
   letterDate,
-  signatories,
+  signatories = {},
   signatures = {},
   screeningDecision,
   screeningReason,
@@ -133,9 +133,10 @@ const renderLetter = ({
     const coResearchersRaw = (contractData?.coResearchers || '').trim();
     const coResearchersText = escapeHtml(coResearchersRaw);
 
-    // Compensation logic: 'deloading' vs 'honorarium'
+    // Compensation logic: 'deloading' vs 'honorarium' vs 'unselected/pending'
     const arrangement = String(contractData?.compensationArrangement || '').toLowerCase();
     const isDeloading = arrangement.includes('deload') || arrangement.includes('de-load');
+    const isHonorarium = arrangement.includes('honorarium');
 
     const pageHeader = (pageNum) => `
       <div class="psc-header">
@@ -168,7 +169,7 @@ const renderLetter = ({
   <style>
     @page {
       size: A4 portrait;
-      margin: 12mm 15mm;
+      margin: 0;
     }
     * {
       box-sizing: border-box;
@@ -192,15 +193,19 @@ const renderLetter = ({
       position: relative;
       background: #ffffff;
       width: 210mm;
-      min-height: 297mm;
+      height: 297mm;
+      max-height: 297mm;
       margin: 0 auto 20px auto;
-      padding: 18mm 20mm 18mm 20mm;
+      padding: 14mm 16mm 14mm 16mm;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       box-shadow: 0 4px 14px rgba(0,0,0,0.08);
       page-break-after: always;
       break-after: page;
+      page-break-inside: avoid;
+      break-inside: avoid;
+      overflow: hidden;
     }
     .psc-page:last-child {
       page-break-after: auto;
@@ -395,16 +400,33 @@ const renderLetter = ({
       font-family: Arial, sans-serif;
     }
     @media print {
-      body {
-        background: transparent;
-        padding: 0;
+      html, body {
+        background: transparent !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 210mm !important;
+      }
+      .psc-container {
+        margin: 0 !important;
+        padding: 0 !important;
+        max-width: 100% !important;
       }
       .psc-page {
-        margin: 0;
-        box-shadow: none;
-        width: 100%;
-        min-height: 100vh;
-        padding: 12mm 15mm;
+        margin: 0 !important;
+        box-shadow: none !important;
+        width: 210mm !important;
+        height: 297mm !important;
+        max-height: 297mm !important;
+        padding: 14mm 16mm 14mm 16mm !important;
+        page-break-after: always !important;
+        break-after: page !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+        overflow: hidden !important;
+      }
+      .psc-page:last-child {
+        page-break-after: auto !important;
+        break-after: auto !important;
       }
     }
   </style>
@@ -494,12 +516,7 @@ const renderLetter = ({
       </table>
 
       <div class="psc-clause-heading">4. HONORARIUM</div>
-      ${isDeloading ? `
-        <p class="psc-clause-p">Pursuant to the chosen compensation arrangement, the Study Leader <strong>(${secondParty})</strong> has opted to claim <strong>Teaching De-loading provisions</strong> under Section 9 hereof. In accordance with the governing WMSU Professional Service Contract rules, <strong>payment of honoraria is not allowed for the Study Leader if he/she opts to claim de-loading provisions</strong>. Accordingly, no Study Leader honorarium shall be payable under this contract.</p>
-        ${coResearchersText ? `<p class="psc-clause-p">Co-Researcher(s) <strong>${coResearchersText}</strong> are entitled to receive the amount of <strong>Two Thousand Pesos (Php 2,000.00)</strong> each for the professional service rendered, subject to tax, to be released quarterly starting from ${startDateFormatted}, after the conduct of quarterly project monitoring.</p>` : ''}
-      ` : `
-        <p class="psc-clause-p">For the professional service rendered, <strong>${secondParty}</strong>${coResearchersText ? `, and ${coResearchersText}` : ''} are entitled to receive the amount of <strong>Four Thousand Five Hundred Pesos (Php 4,500.00)</strong> for the Study Leader, and <strong>Two Thousand Pesos (Php 2,000.00)</strong> for each Co-Researcher, subject to tax, to be released quarterly starting from <strong>${startDateFormatted}</strong>, after the conduct of quarterly project monitoring. However, payment of honoraria is not allowed for the Study Leader if he/she opts to claim de-loading provisions.</p>
-      `}
+      <p class="psc-clause-p">For the professional service rendered, ${isHonorarium ? `<strong>${secondParty}</strong>` : '________________________'}, and ${(isHonorarium && coResearchersText) ? `<strong>${coResearchersText}</strong>` : '________________________'} are entitled to receive the amount of Four Thousand Five Hundred Pesos (Php 4,500.00) for the Study Leader, and Two Thousand Pesos (Php 2,000.00) for the Co-Researcher, subject to tax, to be released quarterly starting from ${isHonorarium ? `<strong>${startDateFormatted}</strong>` : '________________'}, after the conduct of quarterly project monitoring. However, payment of honoraria is not allowed for the Study Leader if he/she opts to claim de loading provisions.</p>
       <p class="psc-clause-p">The payment of the last quarter’s honorarium shall be released once the project cost is liquidated and a Research Terminal Report is submitted by the Second Party. All unliquidated Project expenses and non-submission of reports shall be used as basis for the recommending approval of the Vice President for RESEL in the Accountability Clearance Form for all faculty members conducting institutional research projects.</p>
     </div>
     ${pageFooter(2)}
@@ -523,11 +540,7 @@ const renderLetter = ({
       <p class="psc-clause-p">The First Party retains the right of any presentation and publication resulting from the Project. Furthermore, in any public presentation or publication resulting from the Project, the Second Party is to include the following acknowledgment: <em>‘This study is funded by Western Mindanao State University.’</em></p>
 
       <div class="psc-clause-heading">9. TEACHING DE-LOAD</div>
-      ${isDeloading ? `
-        <p class="psc-clause-p">The First Party approves the granting of <strong>three (3) units Teaching de-loading</strong> to <strong>${secondParty}</strong> the First Semester and Second Semester of <strong>SY ${schoolYear}</strong>, per <strong>BOR Resolution No. 170 S. 2015</strong>. This de-loading provision shall only be allowed to faculty without existing release time or those with existing release time of six (6) hours or less. In the event that the Second Party prefers to claim payment of the honorarium for the professional services rendered, he/she will not be entitled for Teaching de-loading.</p>
-      ` : `
-        <p class="psc-clause-p">The Second Party having opted to claim payment of the faculty research honorarium for the professional services rendered under Section 4 hereof, will not be entitled for Teaching de-loading per BOR Resolution No. 170 S. 2015 and established university regulations.</p>
-      `}
+      <p class="psc-clause-p">The First Party approves the granting of three (3) units Teaching de-loading to ${isDeloading ? `<strong>${secondParty}</strong>` : '____________________'} the First Semester and Second Semester of SY${isDeloading ? ` <strong>${schoolYear}</strong>` : '____________'}, per BOR Resolution No 170 S. 2015. This de-loading provision shall only be allowed to faculty without existing release time or those with existing release time of six (6) hours or less. In the event that the Second Party prefers to claim payment of the honorarium for the professional services rendered, he/she will not be entitled for Teaching de-loading.</p>
 
       <div class="psc-clause-heading">10. WORKING RELATIONSHIP</div>
       <p class="psc-clause-p">The Second Party shall report to the First Party through the RDEC, specifically through the RPDU-Monitoring and Evaluation unit designated for this purpose. In case the Second Party deems it needed, changes in the overall Project design/strategy or the general work plan/schedules or the timetable shall be cleared with the RDEC through the RDEC Director. The First Party may inquire into the progress of the Project through the RDEC Director.</p>
@@ -611,9 +624,9 @@ const renderLetter = ({
           </div>
 
           <div class="psc-signatory">
-            ${signatures.coordinator ? `<img class="psc-sig-img" src="${escapeHtml(signatures.coordinator)}" alt="Signature">` : '<div style="height: 14mm;"></div>'}
-            <div class="psc-sig-line">${coordinator}</div>
-            <p class="psc-sig-role">Coordinator, RPDU / VP RESEL</p>
+            ${(signatures.vicePresident || signatures.coordinator) ? `<img class="psc-sig-img" src="${escapeHtml(signatures.vicePresident || signatures.coordinator)}" alt="Signature">` : '<div style="height: 14mm;"></div>'}
+            <div class="psc-sig-line">${vicePresident || coordinator}</div>
+            <p class="psc-sig-role">Vice President, RESEL</p>
             <div class="psc-sig-date">Date: ________________________</div>
           </div>
         </div>
@@ -636,37 +649,37 @@ const renderLetter = ({
       </div>
 
       <p class="psc-clause-p">
-        BEFORE ME, a Notary Public for and in Zamboanga City, on this _____ day of ___________________, 2026, personally appeared the following:
+        BEFORE ME, a Notary Public for and in Zamboanga City, on this _____ day of ___________________, personally appeared the following:
       </p>
 
       <table class="ack-table">
         <thead>
           <tr>
             <th style="width: 40%;">Name</th>
-            <th style="width: 35%;">Competent Evidence of Identity / ID No.</th>
+            <th style="width: 35%;">ID Presented / No.</th>
             <th style="width: 25%;">Signature</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><strong>${firstParty}</strong></td>
-            <td>WMSU Employee ID No. ____________</td>
-            <td style="text-align: center;">${signatures.firstParty ? '<span style="font-size: 8pt; color: #166534;">[Signed Electronically]</span>' : '________________'}</td>
+            <td>_________________________________</td>
+            <td>___________________________</td>
+            <td style="text-align: center;">______________________</td>
           </tr>
           <tr>
-            <td><strong>${secondParty}</strong></td>
-            <td>PRC / WMSU ID No. ____________</td>
-            <td style="text-align: center;">${signatures.secondParty ? '<span style="font-size: 8pt; color: #166534;">[Signed Electronically]</span>' : '________________'}</td>
+            <td>_________________________________</td>
+            <td>___________________________</td>
+            <td style="text-align: center;">______________________</td>
           </tr>
           <tr>
-            <td><strong>${director}</strong></td>
-            <td>WMSU Employee ID No. ____________</td>
-            <td style="text-align: center;">${signatures.director ? '<span style="font-size: 8pt; color: #166534;">[Signed Electronically]</span>' : '________________'}</td>
+            <td>_________________________________</td>
+            <td>___________________________</td>
+            <td style="text-align: center;">______________________</td>
           </tr>
           <tr>
-            <td><strong>${coordinator}</strong></td>
-            <td>WMSU Employee ID No. ____________</td>
-            <td style="text-align: center;">${signatures.coordinator ? '<span style="font-size: 8pt; color: #166534;">[Signed Electronically]</span>' : '________________'}</td>
+            <td>_________________________________</td>
+            <td>___________________________</td>
+            <td style="text-align: center;">______________________</td>
           </tr>
         </tbody>
       </table>
