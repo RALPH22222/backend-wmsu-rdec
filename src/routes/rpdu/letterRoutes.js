@@ -4,56 +4,15 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { execFile } = require('child_process');
-const multer = require('multer');
 const supabase = require('../../config/supabase');
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
 const { CODES, fullName, renderLetter } = require('../../services/letterTemplates');
 const { clearanceProblem } = require('../../services/technicalClearance');
+const contractRoutes = require('./contractRoutes');
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 25 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => {
-    if (file.mimetype === 'application/pdf') cb(null, true);
-    else cb(Object.assign(new Error('Only PDF files are allowed for the notarized contract.'), { status: 400 }), false);
-  },
-});
-
-const saveContractFile = async (file, folder = 'notarized-contracts') => {
-  const ext = path.extname(file.originalname).toLowerCase() || '.pdf';
-  const cleanName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const safeFilename = `${crypto.randomUUID()}_${cleanName}${ext}`;
-  const filename = `${folder}/${safeFilename}`;
-
-  const admin = client();
-  const bucketName = 'institutional';
-
-  const { error: uploadError } = await admin.storage
-    .from(bucketName)
-    .upload(filename, file.buffer, {
-      contentType: file.mimetype || 'application/pdf',
-      upsert: true,
-    });
-
-  if (uploadError) {
-    throw fail(500, `Storage upload failed: ${uploadError.message}`);
-  }
-
-  // Generate secure cloud URL (signed for 5 years)
-  const { data: signedData, error: signError } = await admin.storage
-    .from(bucketName)
-    .createSignedUrl(filename, 60 * 60 * 24 * 365 * 5);
-
-  if (signError || !signedData?.signedUrl) {
-    throw fail(500, `Could not generate secure document URL: ${signError?.message || 'Unknown error'}`);
-  }
-
-  return signedData.signedUrl;
-};
-
-const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const fail = (status, message) => Object.assign(new Error(message), { status });
+
 const todayInManila = () => {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -61,8 +20,10 @@ const todayInManila = () => {
   const part = (type) => parts.find((item) => item.type === type).value;
   return `${part('year')}-${part('month')}-${part('day')}`;
 };
+
 const digest = (html) => crypto.createHash('sha256').update(html).digest('hex');
-const cleanName = (value) => typeof value === 'string' ? value.trim() : '';
+const cleanName = (value) => (typeof value === 'string' ? value.trim() : '');
+
 const cleanSignature = (value) => {
   if (!value) return '';
   if (typeof value !== 'string' || value.length > 50000 || !/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(value)) {
@@ -70,74 +31,22 @@ const cleanSignature = (value) => {
   }
   return value;
 };
+
 const client = () => {
   if (!supabase.admin) throw fail(503, 'Letter issuance needs the backend service role key.');
   return supabase.admin;
 };
+
 const rows = async (query) => {
   const { data, error } = await query;
   if (error) throw fail(503, `Unable to read letter records: ${error.message}`);
   return data || [];
 };
+
 const single = async (query) => {
   const { data, error } = await query;
   if (error) throw fail(503, `Unable to read letter records: ${error.message}`);
   return data;
-};
-
-const extractSignaturesFromHtml = (html) => {
-  const sigs = {};
-  if (!html || typeof html !== 'string') return sigs;
-
-  const blocks = html.match(/<div class="psc-signatory">[\s\S]*?<\/div>\s*<\/div>/g) 
-    || html.match(/<div class="psc-signatory">[\s\S]*?<\/div>/g) 
-    || [];
-
-  for (const block of blocks) {
-    const imgMatch = block.match(/<img[^>]*class="psc-sig-img"[^>]*src="([^"]+)"/i) 
-      || block.match(/<img[^>]*src="([^"]+)"[^>]*class="psc-sig-img"/i);
-    const signature = imgMatch ? imgMatch[1] : null;
-    if (!signature) continue;
-
-    if (/University President/i.test(block)) {
-      sigs.firstParty = signature;
-    } else if (/Director,\s*RDEC/i.test(block) || /Director/i.test(block)) {
-      sigs.director = signature;
-    } else if (/Vice President,\s*RESEL/i.test(block) || /Vice President/i.test(block)) {
-      sigs.vicePresident = signature;
-    } else if (/Study Leader/i.test(block)) {
-      sigs.secondParty = signature;
-    }
-  }
-
-  return sigs;
-};
-
-const extractSignatoriesFromHtml = (html) => {
-  const signatories = {};
-  if (!html || typeof html !== 'string') return signatories;
-
-  const blocks = html.match(/<div class="psc-signatory">[\s\S]*?<\/div>\s*<\/div>/g) 
-    || html.match(/<div class="psc-signatory">[\s\S]*?<\/div>/g) 
-    || [];
-
-  for (const block of blocks) {
-    const nameMatch = block.match(/<div class="psc-sig-line">([^<]+)<\/div>/i);
-    const name = nameMatch ? nameMatch[1].trim() : null;
-    if (!name) continue;
-
-    if (/University President/i.test(block)) {
-      signatories.firstParty = name;
-    } else if (/Director,\s*RDEC/i.test(block) || /Director/i.test(block)) {
-      signatories.director = name;
-    } else if (/Vice President,\s*RESEL/i.test(block) || /Vice President/i.test(block)) {
-      signatories.vicePresident = name;
-    } else if (/Study Leader/i.test(block)) {
-      signatories.secondParty = name;
-    }
-  }
-
-  return signatories;
 };
 
 const inlineSealsInHtml = (html) => {
@@ -277,6 +186,7 @@ const generatePdfFromHtml = async (rawHtml) => {
   });
 };
 
+const router = express.Router();
 router.use(requireAuth);
 
 router.get('/mine', async (req, res, next) => {
@@ -292,208 +202,10 @@ router.get('/mine', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-// Proponent PSC Workflows (Generate Pre-Filled PSC & Submit Notarized Document)
-router.get('/mine/contracts', async (req, res, next) => {
-  try {
-    const db = client();
-    const user = await single(db.from('users')
-      .select('id,first_name,middle_name,last_name,suffix,email,department_id,departments:department_id(id,name)')
-      .eq('id', req.user.id).maybeSingle());
+// 2. Proponent Clearance & Contracts (Clearance & Contracts sidebar page - delegated to dedicated module)
+router.use('/mine/contracts', contractRoutes);
 
-    const concepts = await rows(db.from('concept_proposals')
-      .select('id,title,proposed_budget,status,submitted_at')
-      .eq('proponent_id', req.user.id)
-      .order('submitted_at', { ascending: false }));
-
-    if (!concepts.length) {
-      return res.json({ success: true, data: [] });
-    }
-
-    const conceptIds = concepts.map((c) => c.id);
-    const details = await rows(db.from('detailed_proposals').select('id,concept_proposal_id,detailed_file_url').in('concept_proposal_id', conceptIds));
-    const detailIds = details.map((d) => d.id);
-    const pscs = detailIds.length > 0
-      ? await rows(db.from('professional_service_contracts').select('id,detailed_proposal_id,contract_file_url,is_notarized,created_at').in('detailed_proposal_id', detailIds))
-      : [];
-
-    const detailMap = new Map(details.map((d) => [d.concept_proposal_id, d]));
-    const pscMap = new Map(pscs.map((p) => [p.detailed_proposal_id, p]));
-
-    const result = concepts
-      .filter((concept) => {
-        const detail = detailMap.get(concept.id);
-        return detail && pscMap.has(detail.id);
-      })
-      .map((concept) => {
-        const detail = detailMap.get(concept.id);
-        const contract = detail ? pscMap.get(detail.id) : null;
-        const deptName = user?.departments?.name || 'College of Science and Mathematics';
-
-        return {
-          conceptId: concept.id,
-          title: concept.title,
-          proposedBudget: concept.proposed_budget || 180000,
-          studyLeader: user ? fullName(user) : 'Study Leader',
-          department: deptName,
-          detailedProposalId: detail?.id || null,
-          contract: contract ? {
-            id: contract.id,
-            contractFileUrl: contract.contract_file_url,
-            isNotarized: Boolean(contract.is_notarized),
-            submittedAt: contract.created_at,
-          } : null,
-        };
-      });
-
-    res.json({ success: true, data: result });
-  } catch (error) { next(error); }
-});
-
-router.post('/mine/contracts/preview', async (req, res, next) => {
-  try {
-    const db = client();
-    const { conceptId, contractData = {} } = req.body;
-    if (!conceptId) throw fail(400, 'Concept proposal ID is required.');
-
-    const concept = await single(db.from('concept_proposals')
-      .select('id,title,proponent_id,proposed_budget')
-      .eq('id', conceptId).maybeSingle());
-    if (!concept) throw fail(404, 'Proposal not found.');
-    if (concept.proponent_id !== req.user.id) throw fail(403, 'Unauthorized access to this proposal.');
-
-    let user = await single(db.from('users')
-      .select('id,first_name,middle_name,last_name,suffix')
-      .eq('id', req.user.id).maybeSingle());
-
-    // Retrieve existing contract to preserve RPDU digital signatures and signatories
-    const detail = await single(db.from('detailed_proposals')
-      .select('id').eq('concept_proposal_id', conceptId).maybeSingle());
-    let existingPsc = null;
-    if (detail) {
-      existingPsc = await single(db.from('professional_service_contracts')
-        .select('id,contract_file_url')
-        .eq('detailed_proposal_id', detail.id).maybeSingle());
-    }
-
-    const storedHtml = existingPsc?.contract_file_url || '';
-    const savedSignatures = extractSignaturesFromHtml(storedHtml);
-    const savedSignatories = extractSignatoriesFromHtml(storedHtml);
-
-    const letterDate = todayInManila();
-    const signatories = {
-      coordinator: savedSignatories.coordinator || 'Engr. John Alvarez',
-      director: savedSignatories.director || 'Dr. Roberto M. Bernardo',
-      vicePresident: savedSignatories.vicePresident || 'Dr. Joel G. Fernando',
-      firstParty: savedSignatories.firstParty || 'Dr. Ma. Carla A. Ochotorena',
-      secondParty: user ? fullName(user) : 'Study Leader',
-    };
-
-    const finalContractData = {
-      contractNumber: contractData.contractNumber || `PSC-2026-${concept.id.slice(0, 4).toUpperCase()}`,
-      durationMonths: contractData.durationMonths || '12',
-      startDate: contractData.startDate || letterDate,
-      endDate: contractData.endDate || new Date(new Date().setFullYear(new Date().getFullYear() + 1)).toISOString().split('T')[0],
-      contractAmount: contractData.contractAmount || concept.proposed_budget || '180000',
-      compensationArrangement: contractData.compensationArrangement || 'Deloading',
-      schoolYear: contractData.schoolYear || '2026–2027',
-      collegeDepartment: contractData.collegeDepartment || 'College of Science and Mathematics',
-      coResearchers: contractData.coResearchers || '',
-    };
-
-    const html = renderLetter({
-      templateCode: CODES.contract,
-      title: concept.title,
-      recipient: user,
-      letterDate,
-      signatories,
-      signatures: savedSignatures,
-      contractData: finalContractData,
-    });
-
-    // Proponent preview generates on-the-fly without mutating RPDU's issued contract record
-    res.json({
-      success: true,
-      data: {
-        html,
-        contractData: finalContractData,
-        title: concept.title,
-        recipientName: user ? fullName(user) : 'Study Leader',
-      },
-    });
-  } catch (error) { next(error); }
-});
-
-router.post('/mine/contracts/download-pdf', async (req, res, next) => {
-  try {
-    const db = client();
-    const { conceptId, contractData = {} } = req.body;
-    if (!conceptId) throw fail(400, 'Concept proposal ID is required.');
-
-    const concept = await single(db.from('concept_proposals')
-      .select('id,title,proponent_id,proposed_budget')
-      .eq('id', conceptId).maybeSingle());
-    if (!concept) throw fail(404, 'Proposal not found.');
-    if (concept.proponent_id !== req.user.id) throw fail(403, 'Unauthorized access to this proposal.');
-
-    let user = await single(db.from('users')
-      .select('id,first_name,middle_name,last_name,suffix')
-      .eq('id', req.user.id).maybeSingle());
-
-    const detail = await single(db.from('detailed_proposals')
-      .select('id').eq('concept_proposal_id', conceptId).maybeSingle());
-    let existingPsc = null;
-    if (detail) {
-      existingPsc = await single(db.from('professional_service_contracts')
-        .select('id,contract_file_url')
-        .eq('detailed_proposal_id', detail.id).maybeSingle());
-    }
-
-    const storedHtml = existingPsc?.contract_file_url || '';
-    const savedSignatures = extractSignaturesFromHtml(storedHtml);
-    const savedSignatories = extractSignatoriesFromHtml(storedHtml);
-
-    const letterDate = todayInManila();
-    const signatories = {
-      coordinator: savedSignatories.coordinator || 'Engr. John Alvarez',
-      director: savedSignatories.director || 'Dr. Roberto M. Bernardo',
-      vicePresident: savedSignatories.vicePresident || 'Dr. Joel G. Fernando',
-      firstParty: savedSignatories.firstParty || 'Dr. Ma. Carla A. Ochotorena',
-      secondParty: user ? fullName(user) : 'Study Leader',
-    };
-
-    const finalContractData = {
-      contractNumber: contractData.contractNumber || `PSC-2026-${concept.id.slice(0, 4).toUpperCase()}`,
-      durationMonths: contractData.durationMonths || '12',
-      startDate: contractData.startDate || letterDate,
-      endDate: contractData.endDate || new Date(new Date().setFullYear(new Date().getFullYear() + 1)).toISOString().split('T')[0],
-      contractAmount: contractData.contractAmount || concept.proposed_budget || '180000',
-      compensationArrangement: contractData.compensationArrangement || 'Deloading',
-      schoolYear: contractData.schoolYear || '2026–2027',
-      collegeDepartment: contractData.collegeDepartment || 'College of Science and Mathematics',
-      coResearchers: contractData.coResearchers || '',
-    };
-
-    const html = renderLetter({
-      templateCode: CODES.contract,
-      title: concept.title,
-      recipient: user,
-      letterDate,
-      signatories,
-      signatures: savedSignatures,
-      contractData: finalContractData,
-    });
-
-    // Proponent PDF download generates on-the-fly without mutating RPDU's issued contract record
-    const pdfBuffer = await generatePdfFromHtml(html);
-    const filename = `${finalContractData.contractNumber || 'PSC'}-Pre-Filled-Contract.pdf`;
-
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.setHeader('Content-Length', pdfBuffer.length);
-    res.end(pdfBuffer);
-  } catch (error) { next(error); }
-});
-
+// 3. Document PDF Download (Screening result letters and review clearance certificates)
 router.post('/download-pdf', async (req, res, next) => {
   try {
     const { html, filename = 'document.pdf' } = req.body;
@@ -506,71 +218,6 @@ router.post('/download-pdf', async (req, res, next) => {
     res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
     res.setHeader('Content-Length', pdfBuffer.length);
     res.end(pdfBuffer);
-  } catch (error) { next(error); }
-});
-
-router.post('/mine/contracts/submit-notarized', upload.single('notarized_psc'), async (req, res, next) => {
-  try {
-    const db = client();
-    const { conceptId } = req.body;
-    if (!conceptId) throw fail(400, 'Concept proposal ID is required.');
-    if (!req.file) throw fail(400, 'Please upload the completed and notarized PSC document (PDF).');
-
-    const concept = await single(db.from('concept_proposals')
-      .select('id,title,proponent_id').eq('id', conceptId).maybeSingle());
-    if (!concept) throw fail(404, 'Proposal not found.');
-    if (concept.proponent_id !== req.user.id) throw fail(403, 'Unauthorized access to this proposal.');
-
-    // Save the uploaded notarized PDF
-    const fileUrl = await saveContractFile(req.file, 'notarized-contracts');
-
-    // Ensure detailed_proposal exists
-    let detail = await single(db.from('detailed_proposals')
-      .select('id').eq('concept_proposal_id', conceptId).maybeSingle());
-    if (!detail) {
-      const { data: newDetail, error: detailErr } = await db.from('detailed_proposals').insert({
-        concept_proposal_id: conceptId,
-        proponent_id: req.user.id,
-        detailed_file_url: `https://wmsu-rdec.ph/proposals/${conceptId}/detailed.pdf`,
-      }).select('id').single();
-      if (detailErr) throw fail(503, `Could not initialize proposal details: ${detailErr.message}`);
-      detail = newDetail;
-    }
-
-    // Check if contract row exists
-    const existingPsc = await single(db.from('professional_service_contracts')
-      .select('id').eq('detailed_proposal_id', detail.id).maybeSingle());
-
-    let pscRecord;
-    if (existingPsc) {
-      const { data, error: pscErr } = await db.from('professional_service_contracts').update({
-        contract_file_url: fileUrl,
-        is_notarized: true,
-        prepared_by: req.user.id,
-      }).eq('id', existingPsc.id).select('id,is_notarized,created_at,contract_file_url').single();
-      if (pscErr) throw fail(503, `Could not update contract submission: ${pscErr.message}`);
-      pscRecord = data;
-    } else {
-      const { data, error: pscErr } = await db.from('professional_service_contracts').insert({
-        detailed_proposal_id: detail.id,
-        contract_file_url: fileUrl,
-        is_notarized: true,
-        prepared_by: req.user.id,
-      }).select('id,is_notarized,created_at,contract_file_url').single();
-      if (pscErr) throw fail(503, `Could not save contract submission: ${pscErr.message}`);
-      pscRecord = data;
-    }
-
-    res.status(201).json({
-      success: true,
-      message: 'Notarized Professional Service Contract submitted successfully.',
-      data: {
-        id: pscRecord.id,
-        isNotarized: true,
-        fileUrl: pscRecord.contract_file_url,
-        submittedAt: pscRecord.created_at,
-      },
-    });
   } catch (error) { next(error); }
 });
 
