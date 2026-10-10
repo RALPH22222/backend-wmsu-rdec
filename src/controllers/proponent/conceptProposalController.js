@@ -6,7 +6,31 @@ const { getCallWindow } = require('../../utils/callWindow');
 
 const MAX_TITLE_CHARS = 255;
 const MIN_TITLE_CHARS = 5;
+const DUPLICATE_TITLE_CODE = 'CONCEPT_PROPOSAL_TITLE_EXISTS';
+const DUPLICATE_TITLE_MESSAGE = 'A concept proposal with this title already exists. Please use a different title.';
+const TITLE_UNIQUE_INDEX = 'concept_proposals_title_unique';
 const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15MB
+
+const titleExists = async (title) => {
+  // Check all proponents and call windows; scoped RLS would hide other submissions.
+  if (!supabase.admin) throw new Error('Title verification requires the backend service-role configuration.');
+  const { data, error } = await supabase.admin.rpc('concept_proposal_title_exists', { proposal_title: title });
+  if (error) throw error;
+  return data === true;
+};
+
+const checkConceptProposalTitle = async (req, res, next) => {
+  try {
+    if (req.portalAccess?.role !== 'PROPONENT' || !req.portalAccess.submissionCallId) {
+      return res.status(403).json({ success: false, message: 'Only eligible proponents can check proposal titles.' });
+    }
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    if (title.length < MIN_TITLE_CHARS || title.length > MAX_TITLE_CHARS) {
+      return res.status(400).json({ success: false, message: 'Proposal title must be between 5 and 255 characters.' });
+    }
+    return res.json({ success: true, available: !(await titleExists(title)) });
+  } catch (error) { next(error); }
+};
 
 /**
  * Valid values for PostgreSQL enum agenda_category:
@@ -128,7 +152,7 @@ const submitConceptProposal = async (req, res, next) => {
     if (requestedCallId && requestedCallId !== targetCallId) {
       return res.status(400).json({ success: false, message: 'The selected submission window is no longer open. Refresh the page before submitting.' });
     }
-    const rawTitle = (title || '').trim();
+    const rawTitle = typeof title === 'string' ? title.trim() : '';
     const rawAgenda = research_agenda || researchAgenda;
     const rawCustomAgenda = (custom_research_agenda || customResearchAgenda || '').trim();
 
@@ -211,6 +235,10 @@ const submitConceptProposal = async (req, res, next) => {
         });
       }
       budgetValue = parsed;
+    }
+
+    if (await titleExists(rawTitle)) {
+      return res.status(409).json({ success: false, code: DUPLICATE_TITLE_CODE, message: DUPLICATE_TITLE_MESSAGE });
     }
 
     // ==========================================
@@ -300,6 +328,9 @@ const submitConceptProposal = async (req, res, next) => {
       .single();
 
     if (insertErr) {
+      if (insertErr.code === '23505' && String(insertErr.message).includes(TITLE_UNIQUE_INDEX)) {
+        return res.status(409).json({ success: false, code: DUPLICATE_TITLE_CODE, message: DUPLICATE_TITLE_MESSAGE });
+      }
       console.error('Error inserting concept proposal:', insertErr);
       return res.status(500).json({
         success: false,
@@ -417,6 +448,7 @@ const getProposalById = async (req, res, next) => {
 };
 
 module.exports = {
+  checkConceptProposalTitle,
   submitConceptProposal,
   getMyProposals,
   getProposalById,

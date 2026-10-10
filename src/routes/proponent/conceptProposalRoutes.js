@@ -5,6 +5,7 @@ const { requireAuth } = require('../../middlewares/auth/requireAuth');
 const { uploadConceptProposalFiles } = require('../../middlewares/upload/conceptProposalUpload');
 const {
   submitConceptProposal,
+  checkConceptProposalTitle,
   getMyProposals,
   getProposalById,
 } = require('../../controllers/proponent/conceptProposalController');
@@ -18,6 +19,7 @@ router.use(requireAuth);
  * @access  Private (Proponents)
  */
 router.post('/', uploadConceptProposalFiles, submitConceptProposal);
+router.post('/check-title', checkConceptProposalTitle);
 
 /**
  * @route   GET /api/proponent/concept-proposals

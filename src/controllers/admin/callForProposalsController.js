@@ -110,14 +110,20 @@ const resolveCallSummaries = async (req, calls) => {
   }));
 };
 
-const callReadQuery = (req) => {
+const callReadQuery = async (req) => {
   const publicRequest = !req.user;
-  const client = publicRequest ? (supabase.admin || supabase) : (req.scopedSupabase || supabase);
+  let staffRequest = false;
+  if (req.user && supabase.admin) {
+    const { data: viewer, error } = await supabase.admin.from('users').select('role').eq('id', req.user.id).maybeSingle();
+    if (error) throw error;
+    staffRequest = ['ADMIN', 'RPDU'].includes(viewer?.role);
+  }
+  const client = publicRequest || staffRequest ? (supabase.admin || supabase) : (req.scopedSupabase || supabase);
   const query = client.from('call_for_proposals').select(publicRequest
     ? 'id, title, description, start_date, end_date, status, created_at, memo, priority_topics, public_notice'
     : '*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)');
   // Public reads bypass account RLS only for these published announcement fields.
-  return publicRequest ? query.in('status', ['OPEN', 'CLOSED']) : query;
+  return { query: publicRequest ? query.in('status', ['OPEN', 'CLOSED']) : query };
 };
 
 /**
@@ -125,7 +131,7 @@ const callReadQuery = (req) => {
  */
 const getCalls = async (req, res, next) => {
   try {
-    const { data, error } = await callReadQuery(req)
+    const { data, error } = await (await callReadQuery(req)).query
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -149,7 +155,7 @@ const getCalls = async (req, res, next) => {
 const getCallById = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { data, error } = await callReadQuery(req)
+    const { data, error } = await (await callReadQuery(req)).query
       .eq('id', id)
       .single();
 
@@ -219,7 +225,8 @@ const createCall = async (req, res, next) => {
 
     const startIso = new Date(`${startDate}T00:00:00+08:00`).toISOString();
     const endIso = new Date(`${endDate}T23:59:59.999+08:00`).toISOString();
-    const dbStatus = mapStatusToDb(status);
+    const requestedStatus = mapStatusToDb(status);
+    const dbStatus = requestedStatus === 'OPEN' && startDayStr > todayStr ? 'DRAFT' : requestedStatus;
 
     // Rule: Only 1 Call for Proposals can be OPEN at a time
     if (dbStatus === 'OPEN') {
@@ -349,6 +356,9 @@ const updateCall = async (req, res, next) => {
     const window = getCallWindow(existing);
     const changesDates = (startDate && startDate !== localDate(existing.start_date))
       || (endDate && endDate !== localDate(existing.end_date));
+    if (String(existing.status).toUpperCase() === 'DRAFT' && status && mapStatusToDb(status) === 'OPEN') {
+      return res.status(400).json({ success: false, message: 'Confirm the opening from Call for Proposals when the submission start date arrives.' });
+    }
     if (window.status === 'CLOSED' && status && !['CLOSED', mapStatusToDb(existing.status)].includes(mapStatusToDb(status))) {
       return res.status(400).json({ success: false, message: 'Use Reopen Call to open a new submission window.' });
     }
@@ -404,7 +414,8 @@ const updateCall = async (req, res, next) => {
       updates.end_date = new Date(`${endDate}T23:59:59.999+08:00`).toISOString();
     }
     if (status) {
-      const targetStatus = window.status === 'CLOSED' && !window.scheduledOpen ? 'CLOSED' : mapStatusToDb(status);
+      let targetStatus = window.status === 'CLOSED' && !window.scheduledOpen ? 'CLOSED' : mapStatusToDb(status);
+      if (targetStatus === 'OPEN' && (startDate || localDate(existing.start_date)) > localDate(Date.now())) targetStatus = 'DRAFT';
       updates.status = targetStatus;
 
       // Rule: Only 1 Call for Proposals can be OPEN at a time
@@ -445,6 +456,7 @@ const updateCall = async (req, res, next) => {
 
     // Date edits do not reopen a manually closed or expired submission window.
     if (window.status === 'CLOSED' && !window.scheduledOpen) updates.status = 'CLOSED';
+    if (updates.start_date && localDate(updates.start_date) > localDate(Date.now()) && existing.status === 'OPEN' && updates.status !== 'CLOSED') updates.status = 'DRAFT';
 
     let updateRes = await client
       .from('call_for_proposals')
@@ -613,6 +625,7 @@ const reopenCall = async (req, res, next) => {
     }
     const { data: existing, error: existingError } = await client.from('call_for_proposals').select('*').eq('id', id).single();
     if (existingError || !existing) return res.status(404).json({ success: false, message: 'Call not found.' });
+    if (viewer.role !== 'ADMIN' && existing.created_by !== req.user.id) return res.status(403).json({ success: false, message: 'Only the call creator or an admin can reopen its submission window.' });
     const existingWindow = getCallWindow(existing);
     if (existingWindow.status !== 'CLOSED' || existingWindow.scheduledOpen) {
       return res.status(400).json({ success: false, message: 'Only a closed call can be reopened. Cancel a scheduled opening first.' });
@@ -641,8 +654,8 @@ const reopenCall = async (req, res, next) => {
       });
     }
 
-    // OPEN records the published schedule; getCallWindow reports CLOSED until its start.
-    const updates = { status: 'OPEN', ...dates };
+    // Future windows wait for their creator's confirmation on or after the start date.
+    const updates = { status: localDate(dates.start_date) > localDate(Date.now()) ? 'DRAFT' : 'OPEN', ...dates };
 
     const { data, error } = await client
       .from('call_for_proposals')
@@ -672,8 +685,35 @@ const reopenCall = async (req, res, next) => {
 };
 
 /**
- * DELETE /api/calls/:id - Delete call for proposals
+ * POST /api/calls/:id/confirm-opening - Creator approves opening a due draft
  */
+const confirmCallOpening = async (req, res, next) => {
+  try {
+    const client = supabase.admin || req.scopedSupabase || supabase;
+    const { id } = req.params;
+    const { data: call, error } = await client.from('call_for_proposals').select('*').eq('id', id).single();
+    if (error || !call) return res.status(404).json({ success: false, message: 'Call not found.' });
+    if (req.portalAccess.role !== 'ADMIN' && call.created_by !== req.user.id) return res.status(403).json({ success: false, message: 'Only the call creator or an admin can confirm its opening.' });
+    if (call.status !== 'DRAFT') return res.status(409).json({ success: false, message: 'This call is no longer awaiting confirmation. Refresh the page.' });
+    const today = localDate(Date.now());
+    if (!Number.isFinite(Date.parse(call.start_date)) || !Number.isFinite(Date.parse(call.end_date))
+      || localDate(call.start_date) > today || localDate(call.end_date) < today) {
+      return res.status(400).json({ success: false, message: 'Opening can only be confirmed within the submission dates. Edit the dates if needed.' });
+    }
+    const { data: otherCalls, error: otherError } = await client.from('call_for_proposals').select('id, title')
+      .eq('status', 'OPEN').gte('end_date', dayStart()).neq('id', id).limit(1);
+    if (otherError) throw otherError;
+    if (otherCalls?.length) return res.status(409).json({ success: false, message: `Close "${otherCalls[0].title}" before opening this call.` });
+    const { data, error: updateError } = await client.from('call_for_proposals').update({ status: 'OPEN' })
+      .eq('id', id).eq('status', 'DRAFT').eq('start_date', call.start_date).eq('end_date', call.end_date)
+      .select('*, concept_proposals(id, status), creator:users(id, first_name, middle_name, last_name, suffix, email, role)').maybeSingle();
+    if (updateError) throw updateError;
+    if (!data) return res.status(409).json({ success: false, message: 'The call changed while confirming. Refresh and review it again.' });
+    return res.json({ success: true, data: formatCall(data) });
+  } catch (error) { next(error); }
+};
+
+/** DELETE /api/calls/:id - Delete call for proposals */
 const deleteCall = async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -716,6 +756,7 @@ module.exports = {
   updateCall,
   closeCall,
   reopenCall,
+  confirmCallOpening,
   deleteCall,
   formatCall,
 };
