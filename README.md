@@ -73,7 +73,10 @@ Configure your environment variables inside `.env`:
 PORT=3000
 SUPABASE_URL=https://your-project-ref.supabase.co
 SUPABASE_ANON_KEY=your-supabase-anon-key
+SUPABASE_SERVICE_ROLE_KEY=your-server-only-service-role-key
 ```
+
+`SUPABASE_SERVICE_ROLE_KEY` bypasses Row Level Security and is used only by the `/api/pipeline` routes; it must never reach the frontend (no `VITE_` variable, no client bundle). Without it the pipeline routes answer 503.
 
 ---
 
@@ -85,6 +88,12 @@ Starts the Express server with `nodemon` for auto-reloading upon file changes:
 npm start
 ```
 The server will run on `http://localhost:3000`.
+
+### Run Tests
+Runs the pipeline rule and query-shaping tests with Node's built-in test runner (`node --test "tests/**/*.test.js"`):
+```bash
+npm test
+```
 
 ### Test Supabase Database Connection
 Runs the database diagnostic script to verify connection to Supabase via CLI:
@@ -102,6 +111,26 @@ npm run test:db
 | `GET` | `/api/health` | Returns server status and current timestamp |
 | `GET` | `/api/health/db` | Verifies and returns Supabase database connection status |
 | `GET` | `/api/test-db` | Alias endpoint for database connectivity check |
+
+### Pipeline endpoints
+
+Technical evaluation pipeline for detailed proposals. Every route requires a Supabase Bearer token and the listed `users.role`; any other role gets 403. Multipart routes accept PDF or Word files (`.pdf`, `.doc`, `.docx`) up to 15 MB each.
+
+| Method | Endpoint | Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/pipeline/proposals` | RPDU, ADMIN | Lists detailed proposals with their panel, evaluations, revisions, and status history |
+| `GET` | `/api/pipeline/proposals/:id` | RPDU, ADMIN | One detailed proposal |
+| `GET` | `/api/pipeline/evaluators` | RPDU, ADMIN | Evaluators available for assignment |
+| `POST` | `/api/pipeline/proposals/:id/reviews` | RPDU, ADMIN | Assigns an evaluator (`{ evaluatorId }`); at most 3 per proposal |
+| `DELETE` | `/api/pipeline/reviews/:reviewId` | RPDU, ADMIN | Removes an evaluator who has not yet submitted |
+| `GET` | `/api/pipeline/my-reviews` | EVALUATOR | The caller's assigned reviews, anonymized (double-blind) |
+| `GET` | `/api/pipeline/my-reviews/:reviewId` | EVALUATOR | One assigned review, anonymized |
+| `POST` | `/api/pipeline/my-reviews/:reviewId/submissions` | EVALUATOR | Submits the evaluation for the current round (multipart: `assessment_file`, `action_sheet_file`) |
+| `GET` | `/api/pipeline/my-proposals` | PROPONENT | The caller's detailed proposals plus concepts eligible for a detailed submission |
+| `POST` | `/api/pipeline/proposals` | PROPONENT | Submits a detailed proposal for a passed concept (multipart: `conceptProposalId`, `detailed_file`) |
+| `POST` | `/api/pipeline/proposals/:id/revisions` | PROPONENT | Uploads a revision while revision is requested (multipart: `revised_file`, `revision_history_file`, optional `notes`) |
+
+Schema changes behind these routes are logged in [`docs/schema-additions-2026-10-12.md`](docs/schema-additions-2026-10-12.md).
 
 ---
 

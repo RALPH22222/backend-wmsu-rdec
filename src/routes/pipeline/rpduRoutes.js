@@ -1,0 +1,51 @@
+const express = require('express');
+const { requireAuth } = require('../../middlewares/auth/requireAuth');
+const { requireRole } = require('../../middlewares/auth/requireRole');
+const queries = require('../../services/pipelineQueries');
+const actions = require('../../services/pipelineActions');
+
+const router = express.Router();
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const badId = (res, what = 'ID') => res.status(400).json({ success: false, message: `Invalid ${what}.` });
+
+router.use(requireAuth, requireRole('RPDU', 'ADMIN'));
+
+router.get('/proposals', async (req, res, next) => {
+  try {
+    const rows = await queries.listProposalGraphs(req.db);
+    res.json({ success: true, data: rows.map(queries.toRpduProposal) });
+  } catch (error) { next(error); }
+});
+
+router.get('/proposals/:id', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    const row = await queries.loadProposalGraph(req.db, req.params.id);
+    if (!row) return res.status(404).json({ success: false, message: 'Detailed proposal not found.' });
+    res.json({ success: true, data: queries.toRpduProposal(row) });
+  } catch (error) { next(error); }
+});
+
+router.get('/evaluators', async (req, res, next) => {
+  try { res.json({ success: true, data: await queries.listEvaluators(req.db) }); } catch (error) { next(error); }
+});
+
+router.post('/proposals/:id/reviews', async (req, res, next) => {
+  try {
+    const evaluatorId = req.body?.evaluatorId;
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    if (typeof evaluatorId !== 'string' || !uuid.test(evaluatorId)) return badId(res, 'evaluator ID');
+    const result = await actions.assignEvaluator(req.db, { proposalId: req.params.id, evaluatorId, actorId: req.user.id });
+    res.status(201).json({ success: true, data: result.proposal, warning: result.warning || null });
+  } catch (error) { next(error); }
+});
+
+router.delete('/reviews/:reviewId', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.reviewId)) return badId(res, 'assignment ID');
+    const proposal = await actions.unassignEvaluator(req.db, { reviewId: req.params.reviewId, actorId: req.user.id });
+    res.json({ success: true, data: proposal });
+  } catch (error) { next(error); }
+});
+
+module.exports = router;

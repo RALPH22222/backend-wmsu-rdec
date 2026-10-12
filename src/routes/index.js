@@ -41,6 +41,7 @@ router.use('/proposal-tracking', require('./rpdu/proposalTrackingRoutes'));
 router.use('/evaluator/reviews', evaluatorReviewRoutes);
 router.use('/scheduling', inceptionRoutes);
 router.use('/inception', inceptionRoutes);
+router.use('/pipeline', require('./pipeline'));
 
 // Future Domain Mounts:
 // router.use('/rpdu', rpduRoutes);

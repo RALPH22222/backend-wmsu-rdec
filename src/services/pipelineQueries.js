@@ -1,0 +1,149 @@
+const rules = require('./pipelineRules');
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
+const many = (value) => (Array.isArray(value) ? value : value ? [value] : []);
+
+const fullName = (person) => person ? [person.first_name, person.middle_name, person.last_name, person.suffix].filter(Boolean).join(' ') : '';
+const departmentOf = (person) => one(person?.departments)?.name || person?.college_department || '';
+
+const GRAPH_SELECT = `
+  id, concept_proposal_id, proponent_id, detailed_file_url, submitted_at, updated_at, status, current_round,
+  concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, letters:official_letters(template_code, reviewIds:template_variables->reviewIds)),
+  proponent:users!detailed_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
+  reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, created_at, updated_at,
+    evaluator:users!technical_reviews_evaluator_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
+    submissions:technical_review_submissions(id, round, scores, total_score, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at)),
+  revisions:proposal_revisions(id, revision_number, revised_file_url, revision_history_file_url, proponent_notes, submitted_at),
+  history:detailed_proposal_status_history(id, status, round, note, changed_by, changed_at,
+    actor:users!detailed_proposal_status_history_changed_by_fkey(role, first_name, middle_name, last_name, suffix))
+`;
+
+const run = async (query, what) => {
+  const { data, error } = await query;
+  if (error) throw fail(503, `Unable to read ${what}: ${error.message}`);
+  return data;
+};
+
+const loadProposalGraph = async (db, id) =>
+  (await run(db.from('detailed_proposals').select(GRAPH_SELECT).eq('id', id).maybeSingle(), 'the proposal')) || null;
+
+const listProposalGraphs = async (db, { ids, proponentId } = {}) => {
+  let query = db.from('detailed_proposals').select(GRAPH_SELECT).order('submitted_at', { ascending: false }).order('id');
+  if (ids) query = query.in('id', ids);
+  if (proponentId) query = query.eq('proponent_id', proponentId);
+  return (await run(query, 'proposals')) || [];
+};
+
+const listEvaluators = async (db) => {
+  const [people, reviews] = await Promise.all([
+    run(db.from('users').select('id, first_name, middle_name, last_name, suffix, email, college_department, departments:department_id(name)').eq('role', 'EVALUATOR').order('last_name'), 'evaluators'),
+    run(db.from('technical_reviews').select('evaluator_id, proposal:detailed_proposals!technical_reviews_detailed_proposal_id_fkey(status)'), 'evaluator load'),
+  ]);
+  const load = new Map();
+  for (const review of reviews || []) {
+    if (!rules.isTerminal(one(review.proposal)?.status)) load.set(review.evaluator_id, (load.get(review.evaluator_id) || 0) + 1);
+  }
+  return (people || []).map((person) => ({ id: person.id, name: fullName(person), email: person.email, department: departmentOf(person), activeLoad: load.get(person.id) || 0 }));
+};
+
+const listMyReviewIds = async (db, userId) =>
+  (await run(db.from('technical_reviews').select('id, detailed_proposal_id').eq('evaluator_id', userId), 'your reviews')) || [];
+
+const listEligibleConcepts = async (db, userId) => {
+  const concepts = (await run(db.from('concept_proposals')
+    .select('id, title, screening:preliminary_screenings!inner(decision, reviewed_at), detail:detailed_proposals(id, detailed_file_url)')
+    .eq('proponent_id', userId).eq('screening.decision', 'PASS').order('submitted_at', { ascending: false }), 'eligible concepts')) || [];
+  return concepts
+    .filter((concept) => { const detail = one(concept.detail); return !detail || rules.isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL); })
+    .map((concept) => ({ id: concept.id, title: concept.title, screenedAt: one(concept.screening)?.reviewed_at || null }));
+};
+
+// ---- formatters -----------------------------------------------------------
+
+const byCreated = (a, b) => (Date.parse(a.created_at) - Date.parse(b.created_at)) || String(a.id).localeCompare(String(b.id));
+
+const sortedReviews = (row) => many(row.reviews).slice().sort(byCreated).map((review, index) => ({ ...review, blindLabel: rules.blindLabelFor(index) }));
+
+const submissionsOf = (review) => many(review.submissions).slice().sort((a, b) => a.round - b.round).map((s) => ({
+  round: s.round, scores: s.scores || {}, totalScore: Number(s.total_score), remarks: s.remarks, recommendation: s.recommendation,
+  assessmentFileUrl: s.assessment_file_url, actionSheetUrl: s.action_sheet_url, submittedAt: s.submitted_at,
+}));
+
+const revisionsOf = (row) => many(row.revisions).slice().sort((a, b) => a.revision_number - b.revision_number).map((r) => ({
+  id: r.id, revisionNumber: r.revision_number, revisedFileUrl: r.revised_file_url, revisionHistoryFileUrl: r.revision_history_file_url,
+  notes: r.proponent_notes || '', submittedAt: r.submitted_at,
+}));
+
+const invitationIssuedFor = (row, reviewId) => many(one(row.concept)?.letters).some((letter) => letter.template_code === rules.INVITATION_TEMPLATE_CODE && Array.isArray(letter.reviewIds) && letter.reviewIds.includes(reviewId));
+
+const historyOf = (row) => many(row.history).slice().sort((a, b) => Date.parse(a.changed_at) - Date.parse(b.changed_at));
+
+const manuscriptUrlOf = (row) => (rules.isPlaceholderUrl(row.detailed_file_url, process.env.SUPABASE_URL) ? null : row.detailed_file_url);
+
+const base = (row) => ({
+  id: row.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || 'Untitled proposal',
+  status: row.status, currentRound: row.current_round, submittedAt: row.submitted_at, manuscriptUrl: manuscriptUrlOf(row),
+});
+
+const toRpduProposal = (row) => ({
+  ...base(row),
+  conceptProposalId: row.concept_proposal_id, updatedAt: row.updated_at,
+  proponent: { id: row.proponent_id, name: fullName(one(row.proponent)) || 'Unknown proponent', department: departmentOf(one(row.proponent)) },
+  panel: sortedReviews(row).map((review) => {
+    const submissions = submissionsOf(review);
+    return {
+      id: review.id, evaluatorId: review.evaluator_id, evaluatorName: fullName(one(review.evaluator)) || 'Evaluator', department: departmentOf(one(review.evaluator)),
+      blindLabel: review.blindLabel, status: review.status, assessmentFileUrl: review.assessment_file_url, actionSheetUrl: review.action_sheet_url,
+      assignedAt: review.created_at, canRemove: rules.canUnassign({ proposalStatus: row.status, submissionCount: submissions.length, invitationIssued: invitationIssuedFor(row, review.id) }).ok, submissions,
+    };
+  }),
+  revisions: revisionsOf(row),
+  history: historyOf(row).map((h) => ({ status: h.status, round: h.round, note: h.note || '', changedAt: h.changed_at, changedBy: fullName(one(h.actor)) || 'System' })),
+});
+
+const toBlindReview = (row, reviewId) => {
+  const review = sortedReviews(row).find((item) => item.id === reviewId);
+  if (!review) return null;
+  const submissions = submissionsOf(review);
+  const hasSubmissionThisRound = submissions.some((s) => s.round === row.current_round);
+  return {
+    id: review.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || 'Untitled proposal', blindLabel: review.blindLabel,
+    proposalStatus: row.status, currentRound: row.current_round,
+    canSubmit: rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound }).ok,
+    manuscriptUrl: manuscriptUrlOf(row), revisions: revisionsOf(row), submissions,
+    history: historyOf(row).map((h) => ({ status: h.status, round: h.round, changedAt: h.changed_at })),
+  };
+};
+
+const actorRoleFor = (entry, proponentId) => {
+  if (entry.changed_by && entry.changed_by === proponentId) return 'You';
+  const role = one(entry.actor)?.role;
+  if (role === 'RPDU' || role === 'ADMIN') return 'RPDU';
+  if (role === 'EVALUATOR') return 'Evaluator';
+  return 'System';
+};
+
+const toProponentProposal = (row) => {
+  const reviews = sortedReviews(row);
+  const rounds = [...new Set(reviews.flatMap((review) => many(review.submissions).map((s) => s.round)))].sort((a, b) => a - b)
+    .filter((round) => rules.isRoundClosed(row.status, round, row.current_round));
+  return {
+    ...base(row),
+    canUploadRevision: rules.canUploadRevision(row.status).ok,
+    revisions: revisionsOf(row),
+    feedback: rounds.map((round) => ({
+      round,
+      evaluations: reviews.flatMap((review) => submissionsOf(review).filter((s) => s.round === round).map((s) => ({
+        blindLabel: review.blindLabel, recommendation: s.recommendation, totalScore: s.totalScore, scores: s.scores,
+        remarks: s.remarks, actionSheetUrl: s.actionSheetUrl, submittedAt: s.submittedAt,
+      }))),
+    })),
+    history: historyOf(row).map((h) => ({ status: h.status, round: h.round, note: h.note || '', changedAt: h.changed_at, actorRole: actorRoleFor(h, row.proponent_id) })),
+  };
+};
+
+module.exports = {
+  GRAPH_SELECT, fullName, loadProposalGraph, listProposalGraphs, listEvaluators, listMyReviewIds, listEligibleConcepts,
+  sortedReviews, invitationIssuedFor, toRpduProposal, toBlindReview, toProponentProposal,
+};
