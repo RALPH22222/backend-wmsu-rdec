@@ -50,6 +50,7 @@ const formatScreeningProposal = (proposal) => {
     screeningRemarks: screening?.rejection_reason || '',
     failureReasons: screening?.decision === 'FAIL' && screening.rejection_reason ? [screening.rejection_reason] : [],
     screenedBy: name(one(screening?.reviewer)) || undefined,
+    screenedById: screening?.reviewed_by || undefined,
     screenedAt: screening?.reviewed_at ? localDate(screening.reviewed_at) : undefined,
     screenedTimestamp: screening?.reviewed_at || null,
   };
@@ -64,7 +65,7 @@ const selection = `
     departments:department_id(name)
   ),
   screening:preliminary_screenings(
-    decision,rejection_reason,reviewed_at,
+    decision,rejection_reason,reviewed_at,reviewed_by,
     reviewer:users!preliminary_screenings_reviewed_by_fkey(first_name,middle_name,last_name,suffix)
   )
 `;

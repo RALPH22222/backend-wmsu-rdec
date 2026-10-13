@@ -3,7 +3,6 @@ const fs = require('fs');
 const { randomUUID } = require('node:crypto');
 const supabase = require('../../config/supabase');
 const { getCallWindow } = require('../../utils/callWindow');
-const { hasFailedScreening, SUBMISSION_LOCK_MESSAGE } = require('../../utils/portalAccess');
 
 const MAX_TITLE_CHARS = 255;
 const MIN_TITLE_CHARS = 5;
@@ -11,6 +10,9 @@ const DUPLICATE_TITLE_CODE = 'CONCEPT_PROPOSAL_TITLE_EXISTS';
 const DUPLICATE_TITLE_MESSAGE = 'A concept proposal with this title already exists. Please use a different title.';
 const TITLE_UNIQUE_INDEX = 'concept_proposals_title_unique';
 const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15MB
+const screeningSelection = (role) => ['ADMIN', 'RPDU'].includes(role)
+  ? 'decision, rejection_reason, reviewed_at, reviewed_by, reviewer:users!preliminary_screenings_reviewed_by_fkey(first_name, middle_name, last_name, suffix)'
+  : 'decision, rejection_reason, reviewed_at';
 
 const titleExists = async (title) => {
   // Check all proponents and call windows; scoped RLS would hide other submissions.
@@ -22,9 +24,6 @@ const titleExists = async (title) => {
 
 const checkConceptProposalTitle = async (req, res, next) => {
   try {
-    if (req.portalAccess?.role === 'PROPONENT' && req.portalAccess.submissionLocked) {
-      return res.status(403).json({ success: false, code: 'PROPOSAL_SUBMISSION_LOCKED', message: SUBMISSION_LOCK_MESSAGE });
-    }
     if (req.portalAccess?.role !== 'PROPONENT' || !req.portalAccess.submissionCallId) {
       return res.status(403).json({ success: false, message: 'Only eligible proponents can check proposal titles.' });
     }
@@ -149,9 +148,6 @@ const submitConceptProposal = async (req, res, next) => {
 
     const requestedCallId = call_id || callId || call_for_proposal_id;
     const targetCallId = req.portalAccess?.submissionCallId;
-    if (req.portalAccess?.role === 'PROPONENT' && req.portalAccess.submissionLocked) {
-      return res.status(403).json({ success: false, code: 'PROPOSAL_SUBMISSION_LOCKED', message: SUBMISSION_LOCK_MESSAGE });
-    }
     if (req.portalAccess?.role !== 'PROPONENT' || !targetCallId) {
       return res.status(403).json({ success: false, message: 'Only eligible proponents can submit to an open Call for Proposals.' });
     }
@@ -302,10 +298,6 @@ const submitConceptProposal = async (req, res, next) => {
     // ==========================================
     // 6. Insert Into public.concept_proposals
     // ==========================================
-    // A staff decision may have changed while the documents were uploading.
-    if (await hasFailedScreening(supabase.admin || client, userId)) {
-      return res.status(403).json({ success: false, code: 'PROPOSAL_SUBMISSION_LOCKED', message: SUBMISSION_LOCK_MESSAGE });
-    }
     const { data: currentCall, error: currentCallError } = await client.from('call_for_proposals')
       .select('id, status, start_date, end_date').eq('id', targetCallId).maybeSingle();
     if (currentCallError) throw currentCallError;
@@ -366,21 +358,16 @@ const submitConceptProposal = async (req, res, next) => {
 const getMyProposals = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const client = req.scopedSupabase || supabase;
+    const client = supabase.admin || req.scopedSupabase || supabase;
 
     let query = client
       .from('concept_proposals')
-      .select('*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(first_name, last_name, email, departments:department_id(name)), preliminary_screenings(decision, rejection_reason, reviewed_at)')
+      .select(`*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(first_name, last_name, email, departments:department_id(name)), preliminary_screenings(${screeningSelection(req.portalAccess?.role)})`)
       .eq('proponent_id', userId)
       .order('submitted_at', { ascending: false });
     const callId = req.query?.call_id || req.query?.call_for_proposal_id;
     if (callId) {
-      if (!req.portalAccess.accessibleCallIds.includes(callId)) {
-        return res.status(403).json({ success: false, message: 'You do not have access to this submission window.' });
-      }
       query = query.eq('call_id', callId);
-    } else {
-      query = query.in('call_id', req.portalAccess.accessibleCallIds);
     }
     const { data, error } = await query;
 
@@ -414,14 +401,13 @@ const getProposalById = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { id } = req.params;
-    const client = req.scopedSupabase || supabase;
+    const client = supabase.admin || req.scopedSupabase || supabase;
 
     let query = client
       .from('concept_proposals')
-      .select('*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(id, first_name, last_name, email, role, departments:department_id(name)), preliminary_screenings(decision, rejection_reason, reviewed_at)')
+      .select(`*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(id, first_name, last_name, email, role, departments:department_id(name)), preliminary_screenings(${screeningSelection(req.portalAccess?.role)})`)
       .eq('id', id);
     if (!['ADMIN', 'RPDU'].includes(req.portalAccess?.role)) query = query.eq('proponent_id', userId);
-    if (req.portalAccess?.role === 'PROPONENT') query = query.in('call_id', req.portalAccess.accessibleCallIds);
     const { data, error } = await query.maybeSingle();
 
     if (error) {
