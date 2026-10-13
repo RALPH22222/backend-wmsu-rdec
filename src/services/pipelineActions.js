@@ -111,11 +111,6 @@ const unassignEvaluator = async (db, { reviewId, actorId }) => {
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
-const parseScores = (raw) => {
-  if (raw && typeof raw === 'object') return raw;
-  try { return JSON.parse(raw); } catch { return null; }
-};
-
 // ---- Evaluator ------------------------------------------------------------
 
 /** Idempotent: re-syncs each review row from its current-round submission and resolves the round when every seat has submitted. Safe to call any time. */
@@ -154,8 +149,8 @@ const submitReview = async (db, { reviewId, userId, body, files }) => {
 
   const assessment = files?.assessment_file?.[0];
   const actionSheet = files?.action_sheet_file?.[0];
-  const scores = parseScores(body?.scores);
-  const validation = rules.validateSubmission({ recommendation: body?.recommendation, scores, remarks: body?.remarks, hasAssessmentFile: Boolean(assessment), hasActionSheetFile: Boolean(actionSheet) });
+  const checklist = rules.normaliseChecklist(body?.checklist);
+  const validation = rules.validateSubmission({ recommendation: body?.recommendation, checklist, remarks: body?.remarks, hasAssessmentFile: Boolean(assessment), hasActionSheetFile: Boolean(actionSheet) });
   if (!validation.ok) throw fail(400, validation.errors.join('. '));
 
   const mine = (row.reviews || []).find((item) => item.id === reviewId);
@@ -168,9 +163,8 @@ const submitReview = async (db, { reviewId, userId, body, files }) => {
     storeReviewFile(db, reviewId, round, 'assessment', assessment),
     storeReviewFile(db, reviewId, round, 'action-sheet', actionSheet),
   ]);
-  const totalScore = rules.computeTotalScore(scores);
   const { error: insertError } = await db.from('technical_review_submissions').insert({
-    technical_review_id: reviewId, round, scores, total_score: totalScore, remarks: body.remarks.trim(),
+    technical_review_id: reviewId, round, checklist, remarks: body.remarks.trim(),
     recommendation: body.recommendation, assessment_file_url: assessmentUrl, action_sheet_url: actionSheetUrl,
   });
   if (insertError) {

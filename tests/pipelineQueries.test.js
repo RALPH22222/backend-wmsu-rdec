@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { toRpduProposal, toBlindReview, toProponentProposal, sortedReviews } = require('../src/services/pipelineQueries');
 
 const person = (first, last, dept = 'CCS') => ({ id: `${first}-id`, first_name: first, middle_name: null, last_name: last, suffix: null, department_id: 1, departments: { name: dept } });
-const submission = (round, recommendation) => ({ id: `s-${round}-${recommendation}`, round, scores: { relevance: 8 }, total_score: 80, remarks: 'Solid work overall, a few gaps.', recommendation, assessment_file_url: 'https://x/assess.pdf', action_sheet_url: 'https://x/sheet.pdf', submitted_at: '2026-10-10T00:00:00Z' });
+const submission = (round, recommendation, checklist = { objectives: { present: 'YES', pageRef: 'p. 2', comment: 'Clear.' } }) => ({ id: `s-${round}-${recommendation}`, round, checklist, remarks: 'Solid work overall, a few gaps.', recommendation, assessment_file_url: 'https://x/assess.pdf', action_sheet_url: 'https://x/sheet.pdf', submitted_at: '2026-10-10T00:00:00Z' });
 
 const row = () => ({
   id: 'cf1090fd-2e6d-463d-97e7-0e2821f3ea67', concept_proposal_id: 'c-1', proponent_id: 'Ana-id',
@@ -12,9 +12,9 @@ const row = () => ({
   concept: { id: 'c-1', title: 'Smart Flood Monitoring', letters: [{ template_code: 'WMSU-RPDU-LET-003.00', reviewIds: ['r-b'] }] },
   proponent: person('Ana', 'Cruz', 'CCS'),
   reviews: [
-    { id: 'r-b', evaluator_id: 'Ben-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, created_at: '2026-10-09T00:00:02Z', updated_at: '2026-10-09T00:00:02Z', evaluator: person('Ben', 'Lim', 'CAS'), submissions: [submission(1, 'REVISE')] },
-    { id: 'r-a', evaluator_id: 'Amy-id', status: 'APPROVED', assessment_file_url: 'https://x/a.pdf', action_sheet_url: 'https://x/as.pdf', created_at: '2026-10-09T00:00:01Z', updated_at: '2026-10-10T00:00:00Z', evaluator: person('Amy', 'Tan', 'CCS'), submissions: [submission(1, 'APPROVE'), submission(2, 'APPROVE')] },
-    { id: 'r-c', evaluator_id: 'Cid-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, created_at: '2026-10-09T00:00:03Z', updated_at: '2026-10-09T00:00:03Z', evaluator: person('Cid', 'Reyes', 'CAS'), submissions: [submission(1, 'REVISE')] },
+    { id: 'r-b', evaluator_id: 'Ben-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, created_at: '2026-10-09T00:00:02Z', updated_at: '2026-10-09T00:00:02Z', evaluator: person('Ben', 'Lim', 'CAS'), submissions: [submission(1, 'MAJOR_MODIFICATIONS')] },
+    { id: 'r-a', evaluator_id: 'Amy-id', status: 'APPROVED', assessment_file_url: 'https://x/a.pdf', action_sheet_url: 'https://x/as.pdf', created_at: '2026-10-09T00:00:01Z', updated_at: '2026-10-10T00:00:00Z', evaluator: person('Amy', 'Tan', 'CCS'), submissions: [submission(1, 'APPROVAL'), submission(2, 'APPROVAL', null)] },
+    { id: 'r-c', evaluator_id: 'Cid-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, created_at: '2026-10-09T00:00:03Z', updated_at: '2026-10-09T00:00:03Z', evaluator: person('Cid', 'Reyes', 'CAS'), submissions: [submission(1, 'MAJOR_MODIFICATIONS')] },
   ],
   revisions: [{ id: 'v-1', revision_number: 1, revised_file_url: 'https://x/rev1.pdf', revision_history_file_url: 'https://x/hist1.pdf', proponent_notes: 'Addressed sampling.', submitted_at: '2026-10-09T12:00:00Z' }],
   history: [
@@ -38,7 +38,10 @@ test('toRpduProposal exposes names, panel, rounds and history', () => {
   assert.equal(out.panel[0].blindLabel, 'Evaluator A');
   assert.equal(out.panel[0].canRemove, false, 'has submissions');
   assert.equal(out.panel[0].submissions.length, 2);
-  assert.equal(out.panel[0].submissions[1].totalScore, 80);
+  assert.deepEqual(out.panel[0].submissions[0].checklist, { objectives: { present: 'YES', pageRef: 'p. 2', comment: 'Clear.' } });
+  assert.deepEqual(out.panel[0].submissions[1].checklist, {}, 'a null checklist column becomes an empty object');
+  assert.equal('totalScore' in out.panel[0].submissions[0], false);
+  assert.equal('scores' in out.panel[0].submissions[0], false);
   assert.equal(out.revisions[0].notes, 'Addressed sampling.');
   assert.equal(out.history[1].changedBy, 'Rhea Po');
 });
@@ -64,7 +67,9 @@ test('toProponentProposal releases only closed rounds, labelled by seat', () => 
   assert.equal(out.feedback.length, 1, 'round 1 is closed, round 2 is open');
   assert.equal(out.feedback[0].round, 1);
   assert.deepEqual(out.feedback[0].evaluations.map((e) => e.blindLabel), ['Evaluator A', 'Evaluator B', 'Evaluator C']);
-  assert.deepEqual(out.feedback[0].evaluations.map((e) => e.recommendation), ['APPROVE', 'REVISE', 'REVISE']);
+  assert.deepEqual(out.feedback[0].evaluations.map((e) => e.recommendation), ['APPROVAL', 'MAJOR_MODIFICATIONS', 'MAJOR_MODIFICATIONS']);
+  assert.deepEqual(out.feedback[0].evaluations[0].checklist, { objectives: { present: 'YES', pageRef: 'p. 2', comment: 'Clear.' } });
+  assert.equal('totalScore' in out.feedback[0].evaluations[0], false);
   const json = JSON.stringify(out);
   for (const banned of ['Amy', 'Ben', 'Cid', 'Tan', 'evaluatorName', 'assessmentFileUrl', 'evaluator_id', 'letters', 'LET-003']) {
     assert.equal(json.includes(banned), false, `proponent view leaked "${banned}"`);

@@ -13,7 +13,7 @@ const GRAPH_SELECT = `
   proponent:users!detailed_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
   reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, created_at, updated_at,
     evaluator:users!technical_reviews_evaluator_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
-    submissions:technical_review_submissions(id, round, scores, total_score, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at)),
+    submissions:technical_review_submissions(id, round, checklist, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at)),
   revisions:proposal_revisions(id, revision_number, revised_file_url, revision_history_file_url, proponent_notes, submitted_at),
   history:detailed_proposal_status_history(id, status, round, note, changed_by, changed_at,
     actor:users!detailed_proposal_status_history_changed_by_fkey(role, first_name, middle_name, last_name, suffix))
@@ -65,8 +65,10 @@ const byCreated = (a, b) => (Date.parse(a.created_at) - Date.parse(b.created_at)
 
 const sortedReviews = (row) => many(row.reviews).slice().sort(byCreated).map((review, index) => ({ ...review, blindLabel: rules.blindLabelFor(index) }));
 
+const checklistOf = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+
 const submissionsOf = (review) => many(review.submissions).slice().sort((a, b) => a.round - b.round).map((s) => ({
-  round: s.round, scores: s.scores || {}, totalScore: Number(s.total_score), remarks: s.remarks, recommendation: s.recommendation,
+  round: s.round, checklist: checklistOf(s.checklist), remarks: s.remarks, recommendation: s.recommendation,
   assessmentFileUrl: s.assessment_file_url, actionSheetUrl: s.action_sheet_url, submittedAt: s.submitted_at,
 }));
 
@@ -135,7 +137,7 @@ const toProponentProposal = (row) => {
     feedback: rounds.map((round) => ({
       round,
       evaluations: reviews.flatMap((review) => submissionsOf(review).filter((s) => s.round === round).map((s) => ({
-        blindLabel: review.blindLabel, recommendation: s.recommendation, totalScore: s.totalScore, scores: s.scores,
+        blindLabel: review.blindLabel, recommendation: s.recommendation, checklist: s.checklist,
         remarks: s.remarks, actionSheetUrl: s.actionSheetUrl, submittedAt: s.submittedAt,
       }))),
     })),

@@ -91,3 +91,18 @@ create unique index if not exists proposal_revisions_proposal_number_key on publ
 - `aihr_evaluations`
 - the `record_technical_certificate()` trigger
 - storage buckets and policies
+
+## 7. Assessment checklist replaces scores (2026-10-13; tracked as `review_recommendation_rename_and_checklist` and `review_recommendation_add_minor_modifications`)
+
+```sql
+alter type public.review_recommendation rename value 'APPROVE' to 'APPROVAL';
+alter type public.review_recommendation rename value 'REVISE' to 'MAJOR_MODIFICATIONS';
+alter type public.review_recommendation rename value 'REJECT' to 'DISAPPROVAL';
+alter table public.technical_review_submissions rename column scores to checklist;
+alter table public.technical_review_submissions drop column total_score;
+update public.technical_review_submissions set checklist = '{}'::jsonb;
+-- second migration (a new enum value cannot be used in the transaction that adds it)
+alter type public.review_recommendation add value if not exists 'MINOR_MODIFICATIONS' before 'MAJOR_MODIFICATIONS';
+```
+
+**Why.** The official Proposal Assessment Form (WMSU-RPDU-FR-005.00 institutional, FR-006.00 outsourced) is a checklist, not a score sheet: nineteen assessment points each marked YES or N/A with a page reference and a comment, then a Recommended Action of Approval, Minor Modifications, Major Modifications or Disapproval. The six weighted criteria stored in `scores` and the three-value enum were placeholders written before the form was available. `checklist` holds `{ "<point id>": { "present": "YES"|"NA", "pageRef": "...", "comment": "..." } }` keyed by the point ids defined in `src/services/pipelineRules.js`; the existing `jsonb_typeof = 'object'` check still applies. `total_score` has no counterpart on the form and was dropped. The six pre-existing demo submissions were reset to an empty checklist because their numeric scores never matched the form; the UI shows "No checklist recorded for this evaluation." for them. Seat status mapping: Approval → `APPROVED`, both Modifications → `REVISION_REQUESTED`, Disapproval → `REJECTED`. `technical_reviews`, `proposal_revisions`, the Letter Desk and the `record_technical_certificate()` trigger are unchanged; the evaluator still uploads an action sheet because that trigger requires one per seat.

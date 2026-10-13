@@ -18,21 +18,47 @@ const ALLOWED_TRANSITIONS = Object.freeze({
   REJECTED: [],
 });
 
-const RECOMMENDATIONS = Object.freeze(['APPROVE', 'REVISE', 'REJECT']);
-const REVIEW_STATUS_FOR_RECOMMENDATION = Object.freeze({ APPROVE: 'APPROVED', REVISE: 'REVISION_REQUESTED', REJECT: 'REJECTED' });
+const RECOMMENDATIONS = Object.freeze(['APPROVAL', 'MINOR_MODIFICATIONS', 'MAJOR_MODIFICATIONS', 'DISAPPROVAL']);
+const REVIEW_STATUS_FOR_RECOMMENDATION = Object.freeze({
+  APPROVAL: 'APPROVED', MINOR_MODIFICATIONS: 'REVISION_REQUESTED', MAJOR_MODIFICATIONS: 'REVISION_REQUESTED', DISAPPROVAL: 'REJECTED',
+});
 const BLIND_LABELS = Object.freeze(['Evaluator A', 'Evaluator B', 'Evaluator C']);
 
-const EVALUATION_CRITERIA = Object.freeze([
-  { id: 'relevance', label: 'Relevance & Significance', weight: 20 },
-  { id: 'objectives', label: 'Clarity of Objectives', weight: 15 },
-  { id: 'methodology', label: 'Scientific Soundness of Methodology', weight: 25 },
-  { id: 'feasibility', label: 'Feasibility & Timeline', weight: 15 },
-  { id: 'budget', label: 'Budget Appropriateness', weight: 10 },
-  { id: 'outputs', label: 'Expected Outputs & Impact', weight: 15 },
+// Proposal Assessment Form (WMSU-RPDU-FR-005.00 / FR-006.00): four groups, nineteen assessment points, in form order.
+const ASSESSMENT_GROUPS = Object.freeze([
+  { id: 'SCIENTIFIC_DESIGN', label: 'Scientific Design' },
+  { id: 'SIGNIFICANCE_AND_CONDUCT', label: 'Significance and Conduct of Study' },
+  { id: 'FINANCIAL_ASPECT', label: 'Financial Aspect' },
+  { id: 'ETHICAL_CONSIDERATIONS', label: 'Ethical Considerations' },
 ]);
 
-const MIN_REMARKS = 20;
-const MAX_REMARKS = 5000;
+const ASSESSMENT_POINTS = Object.freeze([
+  { id: 'objectives', group: 'SCIENTIFIC_DESIGN', label: 'Objectives', description: 'Review of viability of expected output' },
+  { id: 'literature_review', group: 'SCIENTIFIC_DESIGN', label: 'Literature review', description: 'Review of results of previous studies showing considerable impact of proposed research and availability of literature resources' },
+  { id: 'research_design', group: 'SCIENTIFIC_DESIGN', label: 'Research design', description: 'Review of appropriateness of design in view of objectives' },
+  { id: 'sampling_design', group: 'SCIENTIFIC_DESIGN', label: 'Sampling design', description: 'Review of appropriateness of sampling methods and techniques' },
+  { id: 'sample_size', group: 'SCIENTIFIC_DESIGN', label: 'Sample size', description: 'Review of computation of sample size' },
+  { id: 'statistical_analysis_plan', group: 'SCIENTIFIC_DESIGN', label: 'Statistical analysis plan', description: 'Review of appropriateness of statistical methods to be used and how participant data will be summarized' },
+  { id: 'data_analysis_plan', group: 'SCIENTIFIC_DESIGN', label: 'Data analysis plan', description: 'Review of appropriateness of statistical and non-statistical methods of data analysis' },
+  { id: 'inclusion_criteria', group: 'SCIENTIFIC_DESIGN', label: 'Inclusion criteria', description: 'Review of precision of criteria both for scientific merit and safety concerns; and of equitable selection' },
+  { id: 'exclusion_criteria', group: 'SCIENTIFIC_DESIGN', label: 'Exclusion criteria', description: 'Review of criteria precision both for scientific merit and safety concerns; and of justified exclusion' },
+  { id: 'withdrawal_criteria', group: 'SCIENTIFIC_DESIGN', label: 'Withdrawal criteria', description: 'Review of criteria precision both for scientific merit and safety concerns' },
+  { id: 'significance', group: 'SIGNIFICANCE_AND_CONDUCT', label: 'Significance of proposal', description: 'Review of rationale of research (what is the study for?)' },
+  { id: 'end_users', group: 'SIGNIFICANCE_AND_CONDUCT', label: 'End-users / target beneficiaries', description: 'Review of probable end-users or beneficiaries of research output' },
+  { id: 'expected_output', group: 'SIGNIFICANCE_AND_CONDUCT', label: 'Expected output', description: 'Review of the end-results expected upon completion of study (technology or knowledge) and R&D utilization' },
+  { id: 'duration', group: 'SIGNIFICANCE_AND_CONDUCT', label: 'Duration', description: 'Review of length/extent of activities proposed' },
+  { id: 'study_plan', group: 'SIGNIFICANCE_AND_CONDUCT', label: 'Study plan', description: 'Review of consistency of planned activities with research outputs, expected outputs, available manpower and financial resources' },
+  { id: 'budget_reasonableness', group: 'FINANCIAL_ASPECT', label: 'Budget reasonableness', description: 'Review of proposed total budget and necessity of requested items for purchase or procurement' },
+  { id: 'availability', group: 'FINANCIAL_ASPECT', label: 'Availability', description: 'Review of available financial resources within WMSU-GAA funds or counterpart funds from other sources' },
+  { id: 'ethical_acceptability', group: 'ETHICAL_CONSIDERATIONS', label: 'Ethical acceptability', description: 'Review of merit and ethical acceptability involving human/animal participants' },
+  { id: 'reoc_clearance', group: 'ETHICAL_CONSIDERATIONS', label: 'REOC clearance', description: 'Review of the need to secure REOC clearance prior to implementation' },
+]);
+
+const PRESENCE_VALUES = Object.freeze(['YES', 'NA']);
+const MAX_PAGE_REF = 100;
+const MAX_COMMENT = 2000;
+const MIN_JUSTIFICATION = 20;
+const MAX_JUSTIFICATION = 5000;
 
 const isTerminal = (status) => (ALLOWED_TRANSITIONS[status] || []).length === 0;
 const canTransition = (from, to) => (ALLOWED_TRANSITIONS[from] || []).includes(to);
@@ -63,31 +89,47 @@ const statusAfterUnassignment = (status, reviewCount) =>
 
 const resolveRoundOutcome = (recommendations, panelSize = MAX_EVALUATORS_PER_PROPOSAL) => {
   if (recommendations.length < panelSize) return null;
-  if (recommendations.every((item) => item === 'APPROVE')) return STATUS.APPROVED;
-  if (recommendations.filter((item) => item === 'REJECT').length >= 2) return STATUS.REJECTED;
+  if (recommendations.every((item) => item === 'APPROVAL')) return STATUS.APPROVED;
+  if (recommendations.filter((item) => item === 'DISAPPROVAL').length >= 2) return STATUS.REJECTED;
   return STATUS.REVISION_REQUESTED;
 };
 
-const isValidScore = (value) => Number.isInteger(value) && value >= 1 && value <= 10;
+const trimmed = (value) => (typeof value === 'string' ? value.trim() : '');
 
-const computeTotalScore = (scores) => {
-  const total = EVALUATION_CRITERIA.reduce((sum, criterion) => sum + ((Number(scores?.[criterion.id]) || 0) / 10) * criterion.weight, 0);
-  return Math.round(total * 10) / 10;
+/** Keeps only known assessment points, trims strings. Returns null when the input is not a JSON object. */
+const normaliseChecklist = (raw) => {
+  let value = raw;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return null; }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const out = {};
+  for (const point of ASSESSMENT_POINTS) {
+    const entry = value[point.id];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    out[point.id] = { present: entry.present, pageRef: entry.present === 'NA' ? '' : trimmed(entry.pageRef), comment: trimmed(entry.comment) };
+  }
+  return out;
 };
 
-const validateSubmission = ({ recommendation, scores, remarks, hasAssessmentFile, hasActionSheetFile }) => {
+const validateSubmission = ({ recommendation, checklist, remarks, hasAssessmentFile, hasActionSheetFile }) => {
   const errors = [];
-  if (!RECOMMENDATIONS.includes(recommendation)) errors.push('Choose a recommendation');
-  if (!scores || EVALUATION_CRITERIA.some((criterion) => !isValidScore(scores[criterion.id]))) errors.push('Score every criterion from 1 to 10');
-  const text = typeof remarks === 'string' ? remarks.trim() : '';
-  if (text.length < MIN_REMARKS || text.length > MAX_REMARKS) errors.push('Remarks must be between 20 and 5000 characters');
+  if (!RECOMMENDATIONS.includes(recommendation)) errors.push('Choose a recommended action');
+  const entries = checklist && typeof checklist === 'object' && !Array.isArray(checklist) ? checklist : {};
+  const entryOf = (point) => entries[point.id] || {};
+  if (ASSESSMENT_POINTS.some((point) => !PRESENCE_VALUES.includes(entryOf(point).present))) errors.push('Answer every assessment point (YES or N/A)');
+  if (ASSESSMENT_POINTS.some((point) => entryOf(point).present === 'YES' && trimmed(entryOf(point).pageRef).length === 0)) errors.push('Give the page and paragraph for every point marked YES');
+  if (ASSESSMENT_POINTS.some((point) => trimmed(entryOf(point).pageRef).length > MAX_PAGE_REF)) errors.push('Page references must be at most 100 characters');
+  if (ASSESSMENT_POINTS.some((point) => trimmed(entryOf(point).comment).length > MAX_COMMENT)) errors.push('Comments must be at most 2000 characters');
+  const text = trimmed(remarks);
+  if (text.length < MIN_JUSTIFICATION || text.length > MAX_JUSTIFICATION) errors.push('Justification must be between 20 and 5000 characters');
   if (!hasAssessmentFile) errors.push('Attach the assessment form');
   if (!hasActionSheetFile) errors.push('Attach the action sheet');
   return { ok: errors.length === 0, errors };
 };
 
 const canSubmitReview = ({ proposalStatus, hasSubmissionThisRound }) => {
-  if (proposalStatus !== STATUS.UNDER_REVIEW) return { ok: false, reason: 'Scoring is closed for this round' };
+  if (proposalStatus !== STATUS.UNDER_REVIEW) return { ok: false, reason: 'Evaluation is closed for this round' };
   if (hasSubmissionThisRound) return { ok: false, reason: 'You have already submitted an evaluation for this round' };
   return { ok: true };
 };
@@ -112,8 +154,9 @@ const isPlaceholderUrl = (url, supabaseUrl) => {
 
 module.exports = {
   MAX_EVALUATORS_PER_PROPOSAL, INVITATION_TEMPLATE_CODE, STATUS, ALLOWED_TRANSITIONS, RECOMMENDATIONS,
-  REVIEW_STATUS_FOR_RECOMMENDATION, BLIND_LABELS, EVALUATION_CRITERIA, MIN_REMARKS, MAX_REMARKS,
+  REVIEW_STATUS_FOR_RECOMMENDATION, BLIND_LABELS, ASSESSMENT_GROUPS, ASSESSMENT_POINTS, PRESENCE_VALUES,
+  MAX_PAGE_REF, MAX_COMMENT, MIN_JUSTIFICATION, MAX_JUSTIFICATION,
   isTerminal, canTransition, canAssignEvaluator, canUnassign, statusAfterAssignment, statusAfterUnassignment,
-  resolveRoundOutcome, computeTotalScore, validateSubmission, canSubmitReview, canUploadRevision,
+  resolveRoundOutcome, normaliseChecklist, validateSubmission, canSubmitReview, canUploadRevision,
   blindLabelFor, blindCodeFor, isRoundClosed, isPlaceholderUrl,
 };
