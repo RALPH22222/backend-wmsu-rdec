@@ -1,8 +1,10 @@
 const rules = require('./pipelineRules');
+const aihrRules = require('./aihrRules');
 const queries = require('./pipelineQueries');
 const { storeReviewFile, storeProposalFile } = require('./pipelineStorage');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
 
 const write = async (query, what) => {
   const { data, error } = await query;
@@ -181,12 +183,16 @@ const submitReview = async (db, { reviewId, userId, body, files }) => {
 const submitDetailedProposal = async (db, { conceptProposalId, userId, file }) => {
   if (!file) throw fail(400, 'Attach the detailed proposal file.');
   const { data: concept, error } = await db.from('concept_proposals')
-    .select('id, proponent_id, screening:preliminary_screenings(decision), detail:detailed_proposals(id, detailed_file_url, status)')
+    .select('id, proponent_id, screening:preliminary_screenings(decision), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url, status)')
     .eq('id', conceptProposalId).maybeSingle();
   if (error) throw fail(503, `Unable to read the concept proposal: ${error.message}`);
   if (!concept || concept.proponent_id !== userId) throw fail(404, 'Concept proposal not found.');
   const screening = Array.isArray(concept.screening) ? concept.screening[0] : concept.screening;
   if (screening?.decision !== 'PASS') throw fail(409, 'Only concept proposals that passed preliminary screening can submit a detailed proposal.');
+  const cleared = aihrRules.isClearedForDetailedSubmission({
+    screeningDecision: screening?.decision || null, verdict: one(concept.aihr)?.verdict || null, outcome: one(concept.en_banc)?.outcome || null, detailedSubmitted: false,
+  });
+  if (!cleared) throw fail(409, 'The concept proposal has not been cleared by the AIHR and en banc deliberation yet.');
   const existing = Array.isArray(concept.detail) ? concept.detail[0] : concept.detail;
   if (existing && !rules.isPlaceholderUrl(existing.detailed_file_url, process.env.SUPABASE_URL)) throw fail(409, 'A detailed proposal has already been submitted for this concept.');
 
@@ -234,7 +240,9 @@ const uploadRevision = async (db, { proposalId, userId, files, notes }) => {
   if (row.proponent_id !== userId) throw fail(404, 'Detailed proposal not found.');
   const revised = files?.revised_file?.[0];
   const history = files?.revision_history_file?.[0];
+  const actionSheet = files?.action_sheet_file?.[0];
   if (!revised) throw fail(400, 'Attach the revised manuscript.');
+  if (!actionSheet) throw fail(400, 'Attach the accomplished action sheet.');
   if (!history) throw fail(400, 'Attach the revision history document.');
   const text = typeof notes === 'string' ? notes.trim() : '';
   if (text.length > 5000) throw fail(400, 'Notes must be at most 5,000 characters.');
@@ -242,11 +250,12 @@ const uploadRevision = async (db, { proposalId, userId, files, notes }) => {
   if (!gate.ok) throw fail(409, gate.reason);
 
   const revisionNumber = Math.max(0, ...(row.revisions || []).map((r) => r.revision_number)) + 1;
-  const [revisedUrl, historyUrl] = await Promise.all([
+  const [revisedUrl, actionSheetUrl, historyUrl] = await Promise.all([
     storeProposalFile(db, row.id, `revision-${revisionNumber}`, revised),
+    storeProposalFile(db, row.id, `revision-action-sheet-${revisionNumber}`, actionSheet),
     storeProposalFile(db, row.id, `revision-history-${revisionNumber}`, history),
   ]);
-  const { data: inserted, error: insertError } = await db.from('proposal_revisions').insert({ detailed_proposal_id: row.id, revision_number: revisionNumber, revised_file_url: revisedUrl, revision_history_file_url: historyUrl, proponent_notes: text || null }).select('id').single();
+  const { data: inserted, error: insertError } = await db.from('proposal_revisions').insert({ detailed_proposal_id: row.id, revision_number: revisionNumber, revised_file_url: revisedUrl, action_sheet_file_url: actionSheetUrl, revision_history_file_url: historyUrl, proponent_notes: text || null }).select('id').single();
   if (insertError) {
     if (insertError.code === '23505') throw fail(409, 'Another revision was just uploaded for this proposal. Refresh and try again.');
     throw fail(503, `Unable to save the revision: ${insertError.message}`);
@@ -262,4 +271,28 @@ const uploadRevision = async (db, { proposalId, userId, files, notes }) => {
   return queries.toProponentProposal(await mustLoad(db, row.id));
 };
 
-module.exports = { fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, reconcileRound, submitReview, submitDetailedProposal, uploadRevision };
+// ---- RPDU / Admin: revision cross-check and the REO gateway ---------------
+
+const checkRevision = async (db, { proposalId, revisionId, actorId, checked, note }) => {
+  const row = await mustLoad(db, proposalId);
+  const revision = (row.revisions || []).find((item) => item.id === revisionId);
+  if (!revision) throw fail(404, 'Revision not found.');
+  const gate = rules.canCheckRevision(row.status);
+  if (!gate.ok) throw fail(409, gate.reason);
+  const text = typeof note === 'string' ? note.trim() : '';
+  if (text.length > 2000) throw fail(400, 'Note must be at most 2,000 characters.');
+  const patch = checked ? { checked_by: actorId, checked_at: new Date().toISOString(), check_note: text || null } : { checked_by: null, checked_at: null, check_note: null };
+  await write(db.from('proposal_revisions').update(patch).eq('id', revisionId).select('id'), 'the revision check');
+  return queries.toRpduProposal(await mustLoad(db, row.id));
+};
+
+const forwardToReo = async (db, { proposalId, actorId }) => {
+  const row = await mustLoad(db, proposalId);
+  const { gateway } = queries.toRpduProposal(row);
+  if (!gateway.ok) throw Object.assign(fail(409, 'The proposal is not ready to be forwarded'), { items: gateway.items });
+  const moved = await setStatus(db, row, rules.STATUS.FORWARDED_TO_REO, { note: 'Forwarded to the Research Ethics Office', by: actorId });
+  if (!moved) throw fail(409, 'The proposal changed while you were working. Refresh and try again.');
+  return queries.toRpduProposal(await mustLoad(db, row.id));
+};
+
+module.exports = { fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, reconcileRound, submitReview, submitDetailedProposal, uploadRevision, checkRevision, forwardToReo };

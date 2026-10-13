@@ -8,15 +8,21 @@ const STATUS = Object.freeze({
   REVISION_REQUESTED: 'REVISION_REQUESTED',
   APPROVED: 'APPROVED',
   REJECTED: 'REJECTED',
+  FORWARDED_TO_REO: 'FORWARDED_TO_REO',
 });
 
 const ALLOWED_TRANSITIONS = Object.freeze({
   PENDING_ASSIGNMENT: ['UNDER_REVIEW'],
   UNDER_REVIEW: ['REVISION_REQUESTED', 'APPROVED', 'REJECTED', 'PENDING_ASSIGNMENT'],
   REVISION_REQUESTED: ['UNDER_REVIEW'],
-  APPROVED: [],
+  APPROVED: ['FORWARDED_TO_REO'],
   REJECTED: [],
+  FORWARDED_TO_REO: [],
 });
+
+// "Closed" = the review is over: no assignment changes, rounds closed, revision checks locked (once REJECTED or forwarded).
+const CLOSED_STATUSES = new Set([STATUS.APPROVED, STATUS.REJECTED, STATUS.FORWARDED_TO_REO]);
+const isClosed = (status) => CLOSED_STATUSES.has(status);
 
 const RECOMMENDATIONS = Object.freeze(['APPROVAL', 'MINOR_MODIFICATIONS', 'MAJOR_MODIFICATIONS', 'DISAPPROVAL']);
 const REVIEW_STATUS_FOR_RECOMMENDATION = Object.freeze({
@@ -65,7 +71,7 @@ const canTransition = (from, to) => (ALLOWED_TRANSITIONS[from] || []).includes(t
 
 const canAssignEvaluator = ({ proposal, reviews, candidate }) => {
   if (proposal.manuscriptSubmitted === false) return { ok: false, reason: 'The detailed proposal has not been submitted yet' };
-  if (isTerminal(proposal.status)) return { ok: false, reason: 'Assignment is closed' };
+  if (isClosed(proposal.status)) return { ok: false, reason: 'Assignment is closed' };
   if (reviews.length >= MAX_EVALUATORS_PER_PROPOSAL) return { ok: false, reason: 'Maximum of 3 evaluators already assigned' };
   if (candidate.role !== 'EVALUATOR') return { ok: false, reason: 'User is not an evaluator' };
   if (reviews.some((review) => review.evaluatorId === candidate.id)) return { ok: false, reason: 'Already assigned to this proposal' };
@@ -75,7 +81,7 @@ const canAssignEvaluator = ({ proposal, reviews, candidate }) => {
 };
 
 const canUnassign = ({ proposalStatus, submissionCount, invitationIssued }) => {
-  if (isTerminal(proposalStatus)) return { ok: false, reason: 'Assignment is closed' };
+  if (isClosed(proposalStatus)) return { ok: false, reason: 'Assignment is closed' };
   if (submissionCount > 0) return { ok: false, reason: 'This evaluator has already submitted an evaluation' };
   if (invitationIssued) return { ok: false, reason: 'An invitation letter has already been issued to this evaluator' };
   return { ok: true };
@@ -144,8 +150,41 @@ const blindCodeFor = ({ id, submitted_at }) => {
   return `TR-${year}-${String(id).replace(/-/g, '').slice(0, 6).toUpperCase()}`;
 };
 
-const CLOSED_ROUND_STATUSES = new Set([STATUS.REVISION_REQUESTED, STATUS.APPROVED, STATUS.REJECTED]);
+const CLOSED_ROUND_STATUSES = new Set([STATUS.REVISION_REQUESTED, STATUS.APPROVED, STATUS.REJECTED, STATUS.FORWARDED_TO_REO]);
 const isRoundClosed = (status, round, currentRound) => round < currentRound || CLOSED_ROUND_STATUSES.has(status);
+
+const canCheckRevision = (status) =>
+  status === STATUS.REJECTED || status === STATUS.FORWARDED_TO_REO
+    ? { ok: false, reason: 'Revision checks are locked once the proposal is closed' } : { ok: true };
+
+const GATEWAY_LABELS = Object.freeze({
+  status: 'Proposal approved by the technical review',
+  panel: 'Three evaluators recommended Approval in the final round',
+  files: 'Every evaluator attached the assessment form and action sheet',
+  revisions: 'Every revision cross-checked against its action sheet',
+  certificate: 'Certificate of Technical Review issued',
+});
+
+/** Flow 7.8 gate. `reviews` are formatted seats ({ assessmentFileUrl, actionSheetUrl, submissions[{ round, recommendation }] }); `revisions` carry `checkedAt`. */
+const canForwardToReo = ({ status, currentRound, reviews, revisions, hasClearance }) => {
+  const panel = MAX_EVALUATORS_PER_PROPOSAL;
+  const approvals = reviews.filter((review) => (review.submissions || []).some((s) => s.round === currentRound && s.recommendation === 'APPROVAL')).length;
+  const filed = reviews.filter((review) => trimmed(review.assessmentFileUrl).length > 0 && trimmed(review.actionSheetUrl).length > 0).length;
+  const unchecked = revisions.filter((revision) => !revision.checkedAt).length;
+  const items = [
+    { key: 'status', label: GATEWAY_LABELS.status, ok: status === STATUS.APPROVED || status === STATUS.FORWARDED_TO_REO,
+      detail: status === STATUS.FORWARDED_TO_REO ? 'Already forwarded' : status === STATUS.APPROVED ? 'Approved by the panel' : `Current status: ${status}` },
+    { key: 'panel', label: GATEWAY_LABELS.panel, ok: reviews.length === panel && approvals === panel, detail: `${approvals} of ${panel} approvals in round ${currentRound}` },
+    { key: 'files', label: GATEWAY_LABELS.files, ok: reviews.length === panel && filed === panel, detail: `${filed} of ${panel} evaluators with both files` },
+    { key: 'revisions', label: GATEWAY_LABELS.revisions, ok: unchecked === 0,
+      detail: revisions.length === 0 ? 'No revisions were requested' : unchecked === 0 ? `${revisions.length} of ${revisions.length} cross-checked` : `${unchecked} of ${revisions.length} revisions not yet cross-checked` },
+    { key: 'certificate', label: GATEWAY_LABELS.certificate, ok: Boolean(hasClearance), detail: hasClearance ? 'Issued from the Letter Desk' : 'Issue it from the Letter Desk' },
+  ];
+  return { ok: status === STATUS.APPROVED && items.every((item) => item.ok), items };
+};
+
+// Steps 7.1 (assign/remove evaluators) and 7.6 (revision cross-check) belong to the RPDU Head; ADMIN keeps full access.
+const actsAsRpduHead = ({ role, isRpduHead } = {}) => role === 'ADMIN' || (role === 'RPDU' && isRpduHead === true);
 
 const isPlaceholderUrl = (url, supabaseUrl) => {
   if (!url || typeof url !== 'string') return true;
@@ -159,4 +198,5 @@ module.exports = {
   isTerminal, canTransition, canAssignEvaluator, canUnassign, statusAfterAssignment, statusAfterUnassignment,
   resolveRoundOutcome, normaliseChecklist, validateSubmission, canSubmitReview, canUploadRevision,
   blindLabelFor, blindCodeFor, isRoundClosed, isPlaceholderUrl,
+  isClosed, canCheckRevision, canForwardToReo, GATEWAY_LABELS, actsAsRpduHead,
 };

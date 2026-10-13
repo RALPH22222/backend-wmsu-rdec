@@ -26,4 +26,8 @@ const storeProposalFile = (db, detailedProposalId, kind, file) =>
 const storeReviewFile = (db, reviewId, round, kind, file) =>
   storeFile(db, 'reviews', `${reviewId}/round-${round}-${kind}-${randomUUID()}${extensionOf(file)}`, file);
 
-module.exports = { storeProposalFile, storeReviewFile, SIGNED_URL_TTL_SECONDS };
+/** Files that belong to a concept proposal before a detailed proposal exists (e.g. the AIHR result summary). */
+const storeConceptFile = (db, conceptId, kind, file) =>
+  storeFile(db, 'proposals', `concepts/${conceptId}/${kind}-${randomUUID()}${extensionOf(file)}`, file);
+
+module.exports = { storeProposalFile, storeReviewFile, storeConceptFile, SIGNED_URL_TTL_SECONDS };

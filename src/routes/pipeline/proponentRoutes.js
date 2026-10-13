@@ -11,11 +11,11 @@ const proponentOnly = [requireAuth, requireRole('PROPONENT')];
 
 router.get('/my-proposals', ...proponentOnly, async (req, res, next) => {
   try {
-    const [rows, eligibleConcepts] = await Promise.all([
+    const [rows, concepts] = await Promise.all([
       queries.listProposalGraphs(req.db, { proponentId: req.user.id }),
-      queries.listEligibleConcepts(req.db, req.user.id),
+      queries.listMyConcepts(req.db, req.user.id),
     ]);
-    res.json({ success: true, data: { proposals: rows.map(queries.toProponentProposal), eligibleConcepts } });
+    res.json({ success: true, data: { proposals: rows.map(queries.toProponentProposal), ...concepts } });
   } catch (error) { next(error); }
 });
 

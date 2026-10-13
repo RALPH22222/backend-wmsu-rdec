@@ -87,8 +87,8 @@ create unique index if not exists proposal_revisions_proposal_number_key on publ
 ## Not changed
 
 - `technical_reviews` columns
-- `proposal_revisions` columns
-- `aihr_evaluations`
+- `proposal_revisions` columns (until section 8)
+- `aihr_evaluations` (superseded by section 8, left in place)
 - the `record_technical_certificate()` trigger
 - storage buckets and policies
 
@@ -106,3 +106,52 @@ alter type public.review_recommendation add value if not exists 'MINOR_MODIFICAT
 ```
 
 **Why.** The official Proposal Assessment Form (WMSU-RPDU-FR-005.00 institutional, FR-006.00 outsourced) is a checklist, not a score sheet: nineteen assessment points each marked YES or N/A with a page reference and a comment, then a Recommended Action of Approval, Minor Modifications, Major Modifications or Disapproval. The six weighted criteria stored in `scores` and the three-value enum were placeholders written before the form was available. `checklist` holds `{ "<point id>": { "present": "YES"|"NA", "pageRef": "...", "comment": "..." } }` keyed by the point ids defined in `src/services/pipelineRules.js`; the existing `jsonb_typeof = 'object'` check still applies. `total_score` has no counterpart on the form and was dropped. The six pre-existing demo submissions were reset to an empty checklist because their numeric scores never matched the form; the UI shows "No checklist recorded for this evaluation." for them. Seat status mapping: Approval → `APPROVED`, both Modifications → `REVISION_REQUESTED`, Disapproval → `REJECTED`. `technical_reviews`, `proposal_revisions`, the Letter Desk and the `record_technical_certificate()` trigger are unchanged; the evaluator still uploads an action sheet because that trigger requires one per seat.
+
+## 8. AIHR results, en banc decisions, revision cross-checks, forwarded status (2026-10-13; tracked as `aihr_results_en_banc_decisions_revision_checks` and `detailed_proposal_status_add_forwarded_to_reo`)
+
+```sql
+create type public.aihr_verdict as enum ('PASS', 'CONDITIONALLY_APPROVED', 'FAIL');
+create table public.aihr_results (
+  id uuid primary key default gen_random_uuid(),
+  concept_proposal_id uuid not null unique references public.concept_proposals(id) on delete cascade,
+  verdict public.aihr_verdict not null,
+  score numeric(5,2) check (score is null or (score >= 0 and score <= 100)),
+  presented_on date,
+  remarks text not null default '' check (length(remarks) <= 5000),
+  scoresheet_file_url text not null check (length(btrim(scoresheet_file_url)) > 0),
+  logged_by uuid not null references public.users(id),
+  logged_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create type public.en_banc_outcome as enum ('APPROVED_FOR_IMPLEMENTATION', 'NOT_APPROVED');
+create table public.en_banc_decisions (
+  id uuid primary key default gen_random_uuid(),
+  concept_proposal_id uuid not null unique references public.concept_proposals(id) on delete cascade,
+  outcome public.en_banc_outcome not null,
+  note text not null default '' check (length(note) <= 5000),
+  deliberated_on date,
+  decided_by uuid not null references public.users(id),
+  decided_at timestamptz not null default now()
+);
+alter table public.aihr_results enable row level security;      -- no policies: service role only
+alter table public.en_banc_decisions enable row level security;
+alter table public.proposal_revisions
+  add column action_sheet_file_url text,
+  add column checked_by uuid references public.users(id),
+  add column checked_at timestamptz,
+  add column check_note text check (check_note is null or length(check_note) <= 2000);
+-- second migration (a new enum value cannot be used in the transaction that adds it)
+alter type public.detailed_proposal_status add value if not exists 'FORWARDED_TO_REO';
+```
+
+**Why.** The process flow has two stages between preliminary screening and the technical review that the system did not record: the offline Agency In-House Review (flow 4.0, scored against WMSU-RPDU-GU-001.00, summarised on FR-003.00) and the en banc deliberation of conditionally approved proposals (flow 5.0/5.1). `aihr_results` holds RPDU's logged verdict (PASS, CONDITIONALLY_APPROVED, FAIL), optional score and date, and the uploaded result summary; `en_banc_decisions` holds the deliberation outcome for conditionally approved proposals. Both are one row per concept proposal, derived into a stage by `src/services/aihrRules.js`; `concept_proposals.status` is still never written and the teammates' per-evaluator `aihr_evaluations` table is superseded by `aihr_results` (left in place, unused). A concept can enter the detailed-proposal pipeline only when its stage is cleared (verdict PASS, or CONDITIONALLY_APPROVED with APPROVED_FOR_IMPLEMENTATION).
+
+On `proposal_revisions`, `action_sheet_file_url` separates the proponent's accomplished Proposal Action Sheet (WMSU-RPDU-FR-007.00) from the Revision History (FR-009.01, still `revision_history_file_url`); older rows keep it null. `checked_by/checked_at/check_note` record RPDU's cross-check of the revision against the action sheet (flow 7.6). `FORWARDED_TO_REO` is a new terminal status reached from `APPROVED` through the technical review gateway (flow 7.8) once three Approval recommendations, every seat's files, every revision's cross-check, and the Certificate of Technical Review (`technical_clearances`) are present. The `record_technical_certificate()` trigger is unchanged.
+
+## 9. `users_is_rpdu_head` (2026-10-14)
+
+```sql
+alter table public.users add column is_rpdu_head boolean not null default false;
+```
+
+**Why.** The RPDU Procedures Manual names the RPDU Head, not RPDU Staff, as the responsible person for step 7.1 (assignment of technical reviewers by area of specialization) and step 7.6 (check of the revised detailed research proposal). The flag is a boolean on `users` rather than a new `user_role` value, so every existing `role = 'RPDU'` check across the codebase keeps working for both Head and Staff. `actsAsRpduHead()` in `src/services/pipelineRules.js` treats ADMIN, and RPDU with `is_rpdu_head = true`, as the Head; `requireRpduHead` guards the assign, remove, and cross-check routes. Set it in the Supabase dashboard or with `update public.users set is_rpdu_head = true where email = '…';`.

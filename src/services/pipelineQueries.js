@@ -1,4 +1,5 @@
 const rules = require('./pipelineRules');
+const aihrRules = require('./aihrRules');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -14,7 +15,9 @@ const GRAPH_SELECT = `
   reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, created_at, updated_at,
     evaluator:users!technical_reviews_evaluator_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
     submissions:technical_review_submissions(id, round, checklist, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at)),
-  revisions:proposal_revisions(id, revision_number, revised_file_url, revision_history_file_url, proponent_notes, submitted_at),
+  revisions:proposal_revisions(id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, proponent_notes, submitted_at, checked_by, checked_at, check_note,
+    checker:users!proposal_revisions_checked_by_fkey(first_name, middle_name, last_name, suffix)),
+  clearance:technical_clearances(id, issued_at),
   history:detailed_proposal_status_history(id, status, round, note, changed_by, changed_at,
     actor:users!detailed_proposal_status_history_changed_by_fkey(role, first_name, middle_name, last_name, suffix))
 `;
@@ -42,7 +45,7 @@ const listEvaluators = async (db) => {
   ]);
   const load = new Map();
   for (const review of reviews || []) {
-    if (!rules.isTerminal(one(review.proposal)?.status)) load.set(review.evaluator_id, (load.get(review.evaluator_id) || 0) + 1);
+    if (!rules.isClosed(one(review.proposal)?.status)) load.set(review.evaluator_id, (load.get(review.evaluator_id) || 0) + 1);
   }
   return (people || []).map((person) => ({ id: person.id, name: fullName(person), email: person.email, department: departmentOf(person), activeLoad: load.get(person.id) || 0 }));
 };
@@ -50,14 +53,28 @@ const listEvaluators = async (db) => {
 const listMyReviewIds = async (db, userId) =>
   (await run(db.from('technical_reviews').select('id, detailed_proposal_id').eq('evaluator_id', userId), 'your reviews')) || [];
 
-const listEligibleConcepts = async (db, userId) => {
-  const concepts = (await run(db.from('concept_proposals')
-    .select('id, title, screening:preliminary_screenings!inner(decision, reviewed_at), detail:detailed_proposals(id, detailed_file_url)')
-    .eq('proponent_id', userId).eq('screening.decision', 'PASS').order('submitted_at', { ascending: false }), 'eligible concepts')) || [];
-  return concepts
-    .filter((concept) => { const detail = one(concept.detail); return !detail || rules.isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL); })
-    .map((concept) => ({ id: concept.id, title: concept.title, screenedAt: one(concept.screening)?.reviewed_at || null }));
+const MY_CONCEPTS_SELECT = 'id, title, screening:preliminary_screenings!inner(decision, reviewed_at), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url)';
+
+/** Splits PASS-screened concepts into those that may submit a detailed proposal now and those still waiting on the AIHR / en banc. */
+const splitConcepts = (concepts) => {
+  const eligibleConcepts = [];
+  const pendingConcepts = [];
+  for (const concept of concepts) {
+    const detail = one(concept.detail);
+    const facts = {
+      screeningDecision: one(concept.screening)?.decision || null, verdict: one(concept.aihr)?.verdict || null, outcome: one(concept.en_banc)?.outcome || null,
+      detailedSubmitted: Boolean(detail) && !rules.isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL),
+    };
+    const stage = aihrRules.stageFor(facts);
+    const summary = { id: concept.id, title: concept.title, screenedAt: one(concept.screening)?.reviewed_at || null };
+    if (stage === aihrRules.STAGES.CLEARED) eligibleConcepts.push(summary);
+    else if (stage && stage !== aihrRules.STAGES.DETAILED_SUBMITTED) pendingConcepts.push({ ...summary, stage });
+  }
+  return { eligibleConcepts, pendingConcepts };
 };
+
+const listMyConcepts = async (db, userId) => splitConcepts((await run(db.from('concept_proposals').select(MY_CONCEPTS_SELECT)
+  .eq('proponent_id', userId).eq('screening.decision', 'PASS').order('submitted_at', { ascending: false }), 'your concept proposals')) || []);
 
 // ---- formatters -----------------------------------------------------------
 
@@ -72,9 +89,12 @@ const submissionsOf = (review) => many(review.submissions).slice().sort((a, b) =
   assessmentFileUrl: s.assessment_file_url, actionSheetUrl: s.action_sheet_url, submittedAt: s.submitted_at,
 }));
 
-const revisionsOf = (row) => many(row.revisions).slice().sort((a, b) => a.revision_number - b.revision_number).map((r) => ({
-  id: r.id, revisionNumber: r.revision_number, revisedFileUrl: r.revised_file_url, revisionHistoryFileUrl: r.revision_history_file_url,
-  notes: r.proponent_notes || '', submittedAt: r.submitted_at,
+// The checker's name and note are RPDU-only; evaluators and proponents see only that (and when) a revision was cross-checked.
+const checkOf = (r, withName) => (r.checked_at ? { checkedBy: withName ? (fullName(one(r.checker)) || null) : null, checkedAt: r.checked_at, note: withName ? (r.check_note || '') : '' } : null);
+
+const revisionsOf = (row, withName = false) => many(row.revisions).slice().sort((a, b) => a.revision_number - b.revision_number).map((r) => ({
+  id: r.id, revisionNumber: r.revision_number, revisedFileUrl: r.revised_file_url, actionSheetFileUrl: r.action_sheet_file_url || null,
+  revisionHistoryFileUrl: r.revision_history_file_url, notes: r.proponent_notes || '', submittedAt: r.submitted_at, check: checkOf(r, withName),
 }));
 
 const invitationIssuedFor = (row, reviewId) => many(one(row.concept)?.letters).some((letter) => letter.template_code === rules.INVITATION_TEMPLATE_CODE && Array.isArray(letter.reviewIds) && letter.reviewIds.includes(reviewId));
@@ -88,21 +108,28 @@ const base = (row) => ({
   status: row.status, currentRound: row.current_round, submittedAt: row.submitted_at, manuscriptUrl: manuscriptUrlOf(row),
 });
 
-const toRpduProposal = (row) => ({
-  ...base(row),
-  conceptProposalId: row.concept_proposal_id, updatedAt: row.updated_at,
-  proponent: { id: row.proponent_id, name: fullName(one(row.proponent)) || 'Unknown proponent', department: departmentOf(one(row.proponent)) },
-  panel: sortedReviews(row).map((review) => {
+const toRpduProposal = (row) => {
+  const panel = sortedReviews(row).map((review) => {
     const submissions = submissionsOf(review);
     return {
       id: review.id, evaluatorId: review.evaluator_id, evaluatorName: fullName(one(review.evaluator)) || 'Evaluator', department: departmentOf(one(review.evaluator)),
       blindLabel: review.blindLabel, status: review.status, assessmentFileUrl: review.assessment_file_url, actionSheetUrl: review.action_sheet_url,
       assignedAt: review.created_at, canRemove: rules.canUnassign({ proposalStatus: row.status, submissionCount: submissions.length, invitationIssued: invitationIssuedFor(row, review.id) }).ok, submissions,
     };
-  }),
-  revisions: revisionsOf(row),
-  history: historyOf(row).map((h) => ({ status: h.status, round: h.round, note: h.note || '', changedAt: h.changed_at, changedBy: fullName(one(h.actor)) || 'System' })),
-});
+  });
+  const revisions = revisionsOf(row, true);
+  const clearance = one(row.clearance);
+  return {
+    ...base(row),
+    conceptProposalId: row.concept_proposal_id, updatedAt: row.updated_at,
+    proponent: { id: row.proponent_id, name: fullName(one(row.proponent)) || 'Unknown proponent', department: departmentOf(one(row.proponent)) },
+    panel,
+    revisions,
+    clearance: clearance ? { issuedAt: clearance.issued_at } : null,
+    gateway: rules.canForwardToReo({ status: row.status, currentRound: row.current_round, reviews: panel, revisions: revisions.map((r) => ({ checkedAt: r.check?.checkedAt || null })), hasClearance: Boolean(clearance) }),
+    history: historyOf(row).map((h) => ({ status: h.status, round: h.round, note: h.note || '', changedAt: h.changed_at, changedBy: fullName(one(h.actor)) || 'System' })),
+  };
+};
 
 const toBlindReview = (row, reviewId) => {
   const review = sortedReviews(row).find((item) => item.id === reviewId);
@@ -146,6 +173,6 @@ const toProponentProposal = (row) => {
 };
 
 module.exports = {
-  GRAPH_SELECT, fullName, loadProposalGraph, listProposalGraphs, listEvaluators, listMyReviewIds, listEligibleConcepts,
+  GRAPH_SELECT, fullName, loadProposalGraph, listProposalGraphs, listEvaluators, listMyReviewIds, splitConcepts, listMyConcepts,
   sortedReviews, invitationIssuedFor, toRpduProposal, toBlindReview, toProponentProposal,
 };

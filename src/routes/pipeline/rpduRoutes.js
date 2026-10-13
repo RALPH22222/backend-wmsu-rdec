@@ -1,6 +1,8 @@
 const express = require('express');
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
 const { requireRole } = require('../../middlewares/auth/requireRole');
+const { requireRpduHead } = require('../../middlewares/auth/requireRpduHead');
+const rules = require('../../services/pipelineRules');
 const queries = require('../../services/pipelineQueries');
 const actions = require('../../services/pipelineActions');
 
@@ -9,6 +11,13 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const badId = (res, what = 'ID') => res.status(400).json({ success: false, message: `Invalid ${what}.` });
 
 router.use(requireAuth, requireRole('RPDU', 'ADMIN'));
+
+const headOnlyAssign = requireRpduHead('Only the RPDU Head can assign or remove evaluators.');
+const headOnlyCheck = requireRpduHead('Only the RPDU Head can cross-check revisions.');
+
+router.get('/viewer', (req, res) => {
+  res.json({ success: true, data: { role: req.role, isRpduHead: req.isRpduHead, actsAsHead: rules.actsAsRpduHead({ role: req.role, isRpduHead: req.isRpduHead }) } });
+});
 
 router.get('/proposals', async (req, res, next) => {
   try {
@@ -30,7 +39,7 @@ router.get('/evaluators', async (req, res, next) => {
   try { res.json({ success: true, data: await queries.listEvaluators(req.db) }); } catch (error) { next(error); }
 });
 
-router.post('/proposals/:id/reviews', async (req, res, next) => {
+router.post('/proposals/:id/reviews', headOnlyAssign, async (req, res, next) => {
   try {
     const evaluatorId = req.body?.evaluatorId;
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
@@ -40,12 +49,33 @@ router.post('/proposals/:id/reviews', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-router.delete('/reviews/:reviewId', async (req, res, next) => {
+router.delete('/reviews/:reviewId', headOnlyAssign, async (req, res, next) => {
   try {
     if (!uuid.test(req.params.reviewId)) return badId(res, 'assignment ID');
     const proposal = await actions.unassignEvaluator(req.db, { reviewId: req.params.reviewId, actorId: req.user.id });
     res.json({ success: true, data: proposal });
   } catch (error) { next(error); }
+});
+
+router.put('/proposals/:id/revisions/:revisionId/check', headOnlyCheck, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    if (!uuid.test(req.params.revisionId)) return badId(res, 'revision ID');
+    if (typeof req.body?.checked !== 'boolean') return res.status(400).json({ success: false, message: '`checked` must be true or false.' });
+    const proposal = await actions.checkRevision(req.db, { proposalId: req.params.id, revisionId: req.params.revisionId, actorId: req.user.id, checked: req.body.checked, note: req.body.note });
+    res.json({ success: true, data: proposal });
+  } catch (error) { next(error); }
+});
+
+router.post('/proposals/:id/forward', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    const proposal = await actions.forwardToReo(req.db, { proposalId: req.params.id, actorId: req.user.id });
+    res.json({ success: true, data: proposal });
+  } catch (error) {
+    if (error.items) return res.status(409).json({ success: false, message: error.message, items: error.items });
+    next(error);
+  }
 });
 
 module.exports = router;

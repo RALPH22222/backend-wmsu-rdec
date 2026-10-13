@@ -406,7 +406,8 @@ const validateInput = async (db, input) => {
     recipient = await single(db.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', concept.proponent_id).maybeSingle());
     const [revs, revRows] = await Promise.all([
       rows(db.from('proposal_revisions').select('id,revision_number,revised_file_url,revision_history_file_url,submitted_at').eq('detailed_proposal_id', detail.id).order('revision_number', { ascending: false }).order('submitted_at', { ascending: false }).limit(1)),
-      rows(db.from('technical_reviews').select('id,status,assessment_file_url,action_sheet_url,evaluator:users!technical_reviews_evaluator_id_fkey(first_name,middle_name,last_name,suffix)').eq('detailed_proposal_id', detail.id)),
+      // evaluator_id and updated_at are compared by the record_technical_certificate() trigger against this snapshot.
+      rows(db.from('technical_reviews').select('id,evaluator_id,status,assessment_file_url,action_sheet_url,updated_at,evaluator:users!technical_reviews_evaluator_id_fkey(first_name,middle_name,last_name,suffix)').eq('detailed_proposal_id', detail.id)),
     ]);
     revision = revs[0] || null;
     technicalReviews = revRows;

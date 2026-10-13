@@ -14,7 +14,7 @@ test('transitions follow the state machine', () => {
   assert.equal(rules.canTransition('REVISION_REQUESTED', 'APPROVED'), false);
   assert.equal(rules.canTransition('APPROVED', 'UNDER_REVIEW'), false);
   assert.equal(rules.canTransition('REJECTED', 'UNDER_REVIEW'), false);
-  assert.equal(rules.isTerminal('APPROVED'), true);
+  assert.equal(rules.isTerminal('REJECTED'), true);
   assert.equal(rules.isTerminal('UNDER_REVIEW'), false);
 });
 
@@ -143,4 +143,77 @@ test('isRoundClosed and isPlaceholderUrl', () => {
   assert.equal(rules.isPlaceholderUrl('https://wmsu-rdec.ph/proposals/x/detailed.pdf', base), true);
   assert.equal(rules.isPlaceholderUrl(`${base}/storage/v1/object/sign/proposals/x/manuscript-1.pdf?token=abc`, base), false);
   assert.equal(rules.isPlaceholderUrl('', base), true);
+});
+
+test('FORWARDED_TO_REO is reachable only from APPROVED and closes everything', () => {
+  assert.equal(rules.canTransition('APPROVED', 'FORWARDED_TO_REO'), true);
+  assert.equal(rules.canTransition('UNDER_REVIEW', 'FORWARDED_TO_REO'), false);
+  assert.equal(rules.canTransition('FORWARDED_TO_REO', 'APPROVED'), false);
+  assert.equal(rules.isTerminal('FORWARDED_TO_REO'), true);
+  assert.equal(rules.isTerminal('APPROVED'), false, 'APPROVED now has one outgoing transition');
+  for (const status of ['APPROVED', 'REJECTED', 'FORWARDED_TO_REO']) assert.equal(rules.isClosed(status), true, status);
+  for (const status of ['PENDING_ASSIGNMENT', 'UNDER_REVIEW', 'REVISION_REQUESTED']) assert.equal(rules.isClosed(status), false, status);
+  assert.equal(rules.canAssignEvaluator({ proposal: proposal({ status: 'APPROVED' }), reviews: [], candidate: evaluator() }).reason, 'Assignment is closed');
+  assert.equal(rules.canAssignEvaluator({ proposal: proposal({ status: 'FORWARDED_TO_REO' }), reviews: [], candidate: evaluator() }).reason, 'Assignment is closed');
+  assert.equal(rules.canUnassign({ proposalStatus: 'APPROVED', submissionCount: 0, invitationIssued: false }).reason, 'Assignment is closed');
+  assert.equal(rules.isRoundClosed('FORWARDED_TO_REO', 2, 2), true);
+  assert.deepEqual(rules.canCheckRevision('UNDER_REVIEW'), { ok: true });
+  assert.deepEqual(rules.canCheckRevision('APPROVED'), { ok: true });
+  assert.equal(rules.canCheckRevision('REJECTED').reason, 'Revision checks are locked once the proposal is closed');
+  assert.equal(rules.canCheckRevision('FORWARDED_TO_REO').reason, 'Revision checks are locked once the proposal is closed');
+});
+
+test('canForwardToReo evaluates the five gateway items', () => {
+  const seat = (recommendation, files = true) => ({ assessmentFileUrl: files ? 'https://x/a.pdf' : null, actionSheetUrl: files ? 'https://x/s.pdf' : null, submissions: [{ round: 1, recommendation: 'MAJOR_MODIFICATIONS' }, { round: 2, recommendation }] });
+  const ready = rules.canForwardToReo({ status: 'APPROVED', currentRound: 2, reviews: [seat('APPROVAL'), seat('APPROVAL'), seat('APPROVAL')], revisions: [{ checkedAt: '2026-10-12T00:00:00Z' }], hasClearance: true });
+  assert.equal(ready.ok, true);
+  assert.deepEqual(ready.items.map((i) => i.key), ['status', 'panel', 'files', 'revisions', 'certificate']);
+  assert.deepEqual(ready.items.map((i) => i.label), [
+    'Proposal approved by the technical review',
+    'Three evaluators recommended Approval in the final round',
+    'Every evaluator attached the assessment form and action sheet',
+    'Every revision cross-checked against its action sheet',
+    'Certificate of Technical Review issued',
+  ]);
+
+  const notApproved = rules.canForwardToReo({ status: 'UNDER_REVIEW', currentRound: 2, reviews: [seat('APPROVAL'), seat('APPROVAL'), seat('APPROVAL')], revisions: [], hasClearance: true });
+  assert.equal(notApproved.ok, false);
+  assert.equal(notApproved.items[0].ok, false);
+
+  const splitPanel = rules.canForwardToReo({ status: 'APPROVED', currentRound: 2, reviews: [seat('APPROVAL'), seat('MINOR_MODIFICATIONS'), seat('APPROVAL')], revisions: [], hasClearance: true });
+  assert.equal(splitPanel.items[1].ok, false);
+  assert.equal(splitPanel.items[1].detail, '2 of 3 approvals in round 2');
+
+  const missingFile = rules.canForwardToReo({ status: 'APPROVED', currentRound: 2, reviews: [seat('APPROVAL'), seat('APPROVAL', false), seat('APPROVAL')], revisions: [], hasClearance: true });
+  assert.equal(missingFile.items[2].ok, false);
+  assert.equal(missingFile.items[2].detail, '2 of 3 evaluators with both files');
+
+  const unchecked = rules.canForwardToReo({ status: 'APPROVED', currentRound: 3, reviews: [seat('APPROVAL'), seat('APPROVAL'), seat('APPROVAL')].map((s) => ({ ...s, submissions: [{ round: 3, recommendation: 'APPROVAL' }] })), revisions: [{ checkedAt: '2026-10-12T00:00:00Z' }, { checkedAt: null }], hasClearance: true });
+  assert.equal(unchecked.ok, false);
+  assert.equal(unchecked.items[3].ok, false);
+  assert.equal(unchecked.items[3].detail, '1 of 2 revisions not yet cross-checked');
+
+  const roundOne = rules.canForwardToReo({ status: 'APPROVED', currentRound: 1, reviews: [seat('APPROVAL'), seat('APPROVAL'), seat('APPROVAL')].map((s) => ({ ...s, submissions: [{ round: 1, recommendation: 'APPROVAL' }] })), revisions: [], hasClearance: false });
+  assert.equal(roundOne.items[3].ok, true);
+  assert.equal(roundOne.items[3].detail, 'No revisions were requested');
+  assert.equal(roundOne.items[4].ok, false);
+  assert.equal(roundOne.items[4].detail, 'Issue it from the Letter Desk');
+  assert.equal(roundOne.ok, false);
+
+  const forwarded = rules.canForwardToReo({ status: 'FORWARDED_TO_REO', currentRound: 2, reviews: [seat('APPROVAL'), seat('APPROVAL'), seat('APPROVAL')], revisions: [{ checkedAt: 'x' }], hasClearance: true });
+  assert.equal(forwarded.items[0].ok, true);
+  assert.equal(forwarded.items[0].detail, 'Already forwarded');
+  assert.equal(forwarded.ok, false, 'cannot forward twice');
+
+  const twoSeats = rules.canForwardToReo({ status: 'APPROVED', currentRound: 1, reviews: [seat('APPROVAL'), seat('APPROVAL')].map((s) => ({ ...s, submissions: [{ round: 1, recommendation: 'APPROVAL' }] })), revisions: [], hasClearance: true });
+  assert.equal(twoSeats.items[1].ok, false, 'a panel of two never passes');
+});
+
+test('actsAsRpduHead: ADMIN always, RPDU only with the Head flag', () => {
+  assert.equal(rules.actsAsRpduHead({ role: 'ADMIN', isRpduHead: false }), true);
+  assert.equal(rules.actsAsRpduHead({ role: 'RPDU', isRpduHead: true }), true);
+  assert.equal(rules.actsAsRpduHead({ role: 'RPDU', isRpduHead: false }), false);
+  assert.equal(rules.actsAsRpduHead({ role: 'RPDU', isRpduHead: undefined }), false);
+  assert.equal(rules.actsAsRpduHead({ role: 'EVALUATOR', isRpduHead: true }), false);
+  assert.equal(rules.actsAsRpduHead({ role: 'PROPONENT' }), false);
 });

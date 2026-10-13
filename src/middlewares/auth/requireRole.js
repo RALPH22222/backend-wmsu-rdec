@@ -9,7 +9,7 @@ const requireRole = (...roles) => async (req, res, next) => {
     if (!supabase.admin) {
       return res.status(503).json({ success: false, message: 'This feature needs the backend service role key.' });
     }
-    const { data, error } = await supabase.admin.from('users').select('role, department_id').eq('id', req.user.id).maybeSingle();
+    const { data, error } = await supabase.admin.from('users').select('role, department_id, is_rpdu_head').eq('id', req.user.id).maybeSingle();
     if (error) throw error;
     if (!data || !roles.includes(data.role)) {
       return res.status(403).json({ success: false, message: `${roles.join(' or ')} access required.` });
@@ -17,6 +17,7 @@ const requireRole = (...roles) => async (req, res, next) => {
     req.db = supabase.admin;
     req.role = data.role;
     req.departmentId = data.department_id;
+    req.isRpduHead = data.is_rpdu_head === true;
     next();
   } catch (error) { next(error); }
 };

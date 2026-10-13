@@ -15,7 +15,7 @@ const fileFilter = (req, file, cb) => {
   cb(Object.assign(new Error(`Invalid file type for "${file.fieldname}". Only PDF (.pdf) and Word documents (.doc, .docx) are allowed.`), { code: 'INVALID_FILE_TYPE' }), false);
 };
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: 2 }, fileFilter });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: 3 }, fileFilter });
 
 const respondUploadError = (err, res) => {
   if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
@@ -32,7 +32,10 @@ const fieldsMiddleware = (fields) => (req, res, next) => {
 };
 
 const uploadDetailedProposal = fieldsMiddleware([{ name: 'detailed_file', maxCount: 1 }]);
-const uploadRevision = fieldsMiddleware([{ name: 'revised_file', maxCount: 1 }, { name: 'revision_history_file', maxCount: 1 }]);
+// Revision = revised manuscript + accomplished Proposal Action Sheet (FR-007.00) + Revision History (FR-009.01).
+const uploadRevision = fieldsMiddleware([{ name: 'revised_file', maxCount: 1 }, { name: 'action_sheet_file', maxCount: 1 }, { name: 'revision_history_file', maxCount: 1 }]);
 const uploadReviewSubmission = fieldsMiddleware([{ name: 'assessment_file', maxCount: 1 }, { name: 'action_sheet_file', maxCount: 1 }]);
+// AIHR Result Summary (FR-003.00) uploaded by RPDU with the offline verdict.
+const uploadAihrScoresheet = fieldsMiddleware([{ name: 'scoresheet_file', maxCount: 1 }]);
 
-module.exports = { uploadDetailedProposal, uploadRevision, uploadReviewSubmission, MAX_FILE_SIZE };
+module.exports = { uploadDetailedProposal, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, MAX_FILE_SIZE };

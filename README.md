@@ -114,23 +114,37 @@ npm run test:db
 
 ### Pipeline endpoints
 
-Technical evaluation pipeline for detailed proposals. Every route requires a Supabase Bearer token and the listed `users.role`; any other role gets 403. Multipart routes accept PDF or Word files (`.pdf`, `.doc`, `.docx`) up to 15 MB each.
+Technical evaluation pipeline for detailed proposals. Every route requires a Supabase Bearer token and the listed `users.role`; any other role gets 403. "RPDU Head" means an RPDU user with `users.is_rpdu_head = true` (steps 7.1 and 7.6 of the RPDU Procedures Manual); other RPDU staff get 403 with `Only the RPDU Head can assign or remove evaluators.` or `Only the RPDU Head can cross-check revisions.` Multipart routes accept PDF or Word files (`.pdf`, `.doc`, `.docx`) up to 15 MB each.
 
 | Method | Endpoint | Role | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/pipeline/proposals` | RPDU, ADMIN | Lists detailed proposals with their panel, evaluations, revisions, and status history |
 | `GET` | `/api/pipeline/proposals/:id` | RPDU, ADMIN | One detailed proposal |
 | `GET` | `/api/pipeline/evaluators` | RPDU, ADMIN | Evaluators available for assignment |
-| `POST` | `/api/pipeline/proposals/:id/reviews` | RPDU, ADMIN | Assigns an evaluator (`{ evaluatorId }`); at most 3 per proposal |
-| `DELETE` | `/api/pipeline/reviews/:reviewId` | RPDU, ADMIN | Removes an evaluator who has not yet submitted |
+| `GET` | `/api/pipeline/viewer` | RPDU, ADMIN | The caller's pipeline permissions: `{ role, isRpduHead, actsAsHead }` (`actsAsHead` is true for ADMIN and for the RPDU Head) |
+| `POST` | `/api/pipeline/proposals/:id/reviews` | RPDU Head, ADMIN | Assigns an evaluator (`{ evaluatorId }`); at most 3 per proposal |
+| `DELETE` | `/api/pipeline/reviews/:reviewId` | RPDU Head, ADMIN | Removes an evaluator who has not yet submitted |
+| `PUT` | `/api/pipeline/proposals/:id/revisions/:revisionId/check` | RPDU Head, ADMIN | Records or clears the cross-check of a revision against its action sheet (`{ checked, note? }`); locked once the proposal is rejected or forwarded |
+| `POST` | `/api/pipeline/proposals/:id/forward` | RPDU, ADMIN | Forwards an approved proposal to the Research Ethics Office once every gateway item passes (409 with `items` otherwise) |
 | `GET` | `/api/pipeline/my-reviews` | EVALUATOR | The caller's assigned reviews, anonymized (double-blind) |
 | `GET` | `/api/pipeline/my-reviews/:reviewId` | EVALUATOR | One assigned review, anonymized |
 | `POST` | `/api/pipeline/my-reviews/:reviewId/submissions` | EVALUATOR | Submits the evaluation for the current round (multipart: `assessment_file`, `action_sheet_file`) |
-| `GET` | `/api/pipeline/my-proposals` | PROPONENT | The caller's detailed proposals plus concepts eligible for a detailed submission |
+| `GET` | `/api/pipeline/my-proposals` | PROPONENT | The caller's detailed proposals plus concepts eligible for a detailed submission and concepts still pending the AIHR / en banc |
 | `POST` | `/api/pipeline/proposals` | PROPONENT | Submits a detailed proposal for a passed concept (multipart: `conceptProposalId`, `detailed_file`) |
-| `POST` | `/api/pipeline/proposals/:id/revisions` | PROPONENT | Uploads a revision while revision is requested (multipart: `revised_file`, `revision_history_file`, optional `notes`) |
+| `POST` | `/api/pipeline/proposals/:id/revisions` | PROPONENT | Uploads a revision while revision is requested (multipart: `revised_file`, `action_sheet_file`, `revision_history_file`, optional `notes`) |
 
 Schema changes behind these routes are logged in [`docs/schema-additions-2026-10-12.md`](docs/schema-additions-2026-10-12.md).
+
+### AIHR endpoints
+
+Agency In-House Review (AIHR) verdicts and en banc deliberation for concepts that passed preliminary screening (tables `aihr_results` and `en_banc_decisions`). Every route requires a Supabase Bearer token and the RPDU or ADMIN role. Validation errors answer 400 `{ message, errors }`; an unknown or not-PASS-screened concept answers 404; a refused action answers 409 with the reason.
+
+| Method | Endpoint | Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/aihr/concepts` | RPDU, ADMIN | Every PASS-screened concept with its AIHR stage, verdict, en banc decision, and detailed proposal, newest screening first |
+| `PUT` | `/api/aihr/concepts/:id/verdict` | RPDU, ADMIN | Logs or corrects the AIHR verdict (multipart: `verdict` = `PASS` / `CONDITIONALLY_APPROVED` / `FAIL`, optional `score` 0-100, `presentedOn` YYYY-MM-DD, `remarks`, and `scoresheet_file`, required when no result exists yet); may add a top-level `warning` about the 70-point mark |
+| `PUT` | `/api/aihr/concepts/:id/deliberation` | RPDU, ADMIN | Records or changes the en banc decision for a conditionally approved concept (`{ outcome, note?, deliberatedOn? }`, outcome `APPROVED_FOR_IMPLEMENTATION` / `NOT_APPROVED`) |
+| `DELETE` | `/api/aihr/concepts/:id/deliberation` | RPDU, ADMIN | Withdraws the en banc decision while no detailed proposal has been submitted |
 
 ---
 
