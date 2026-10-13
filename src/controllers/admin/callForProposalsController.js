@@ -399,7 +399,7 @@ const updateCall = async (req, res, next) => {
     if (title) updates.title = title.trim();
     if (description !== undefined) updates.description = description ? description.trim() : null;
     if (memoVal !== undefined) {
-      updates.memo = memoVal;
+      updates.memo = memoVal === '' ? null : memoVal;
     }
     if (topicsVal !== undefined) {
       updates.priority_topics = topicsVal;
