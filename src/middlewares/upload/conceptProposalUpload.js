@@ -24,6 +24,12 @@ const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
   const ext = path.extname(file.originalname).toLowerCase();
+  if (['endorsement_file', 'endorsementFile'].includes(file.fieldname)) {
+    if (ext !== '.pdf' || file.mimetype !== 'application/pdf') {
+      return cb(Object.assign(new Error('The Dean Endorsement Form must be uploaded as a PDF file.'), { code: 'INVALID_FILE_TYPE' }), false);
+    }
+    return cb(null, true);
+  }
   const isAllowedExt = ALLOWED_EXTENSIONS.includes(ext);
   const isAllowedMime = ALLOWED_MIME_TYPES.includes(file.mimetype);
 

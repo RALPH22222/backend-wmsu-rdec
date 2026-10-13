@@ -3,6 +3,7 @@ const fs = require('fs');
 const { randomUUID } = require('node:crypto');
 const supabase = require('../../config/supabase');
 const { getCallWindow } = require('../../utils/callWindow');
+const { hasFailedScreening, SUBMISSION_LOCK_MESSAGE } = require('../../utils/portalAccess');
 
 const MAX_TITLE_CHARS = 255;
 const MIN_TITLE_CHARS = 5;
@@ -21,6 +22,9 @@ const titleExists = async (title) => {
 
 const checkConceptProposalTitle = async (req, res, next) => {
   try {
+    if (req.portalAccess?.role === 'PROPONENT' && req.portalAccess.submissionLocked) {
+      return res.status(403).json({ success: false, code: 'PROPOSAL_SUBMISSION_LOCKED', message: SUBMISSION_LOCK_MESSAGE });
+    }
     if (req.portalAccess?.role !== 'PROPONENT' || !req.portalAccess.submissionCallId) {
       return res.status(403).json({ success: false, message: 'Only eligible proponents can check proposal titles.' });
     }
@@ -141,11 +145,13 @@ const submitConceptProposal = async (req, res, next) => {
       proposed_budget,
       proposedBudget,
       concept_paper_file_url,
-      endorsement_file_url,
     } = req.body;
 
     const requestedCallId = call_id || callId || call_for_proposal_id;
     const targetCallId = req.portalAccess?.submissionCallId;
+    if (req.portalAccess?.role === 'PROPONENT' && req.portalAccess.submissionLocked) {
+      return res.status(403).json({ success: false, code: 'PROPOSAL_SUBMISSION_LOCKED', message: SUBMISSION_LOCK_MESSAGE });
+    }
     if (req.portalAccess?.role !== 'PROPONENT' || !targetCallId) {
       return res.status(403).json({ success: false, message: 'Only eligible proponents can submit to an open Call for Proposals.' });
     }
@@ -255,8 +261,21 @@ const submitConceptProposal = async (req, res, next) => {
       (files.endorsementFile && files.endorsementFile[0]) ||
       null;
 
+    // Validate before storing either document; a URL cannot establish PDF content.
+    if (!endorsementFile) {
+      return res.status(400).json({ success: false, code: 'ENDORSEMENT_PDF_REQUIRED', message: 'Please upload your Dean Endorsement Form as a PDF file (max 15 MB).' });
+    }
+    if (path.extname(endorsementFile.originalname).toLowerCase() !== '.pdf'
+      || endorsementFile.mimetype !== 'application/pdf'
+      || !Buffer.isBuffer(endorsementFile.buffer)
+      || endorsementFile.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      return res.status(400).json({ success: false, code: 'INVALID_FILE_TYPE', message: 'The Dean Endorsement Form must be a PDF document. Please upload the original PDF file.' });
+    }
+    if (endorsementFile.size > MAX_FILE_SIZE) {
+      return res.status(400).json({ success: false, code: 'LIMIT_FILE_SIZE', message: 'Endorsement PDF must not exceed 15 MB.' });
+    }
+
     let finalConceptUrl = concept_paper_file_url || null;
-    let finalEndorsementUrl = endorsement_file_url || null;
 
     // Validate Concept Paper Document
     if (conceptFile) {
@@ -271,19 +290,6 @@ const submitConceptProposal = async (req, res, next) => {
       finalConceptUrl = await saveFile(conceptFile, `calls/${targetCallId}/concepts`, client);
     }
 
-    // Validate Endorsement Form Document
-    if (endorsementFile) {
-      if (endorsementFile.size > MAX_FILE_SIZE) {
-        return res.status(400).json({
-          success: false,
-          message: `Endorsement form document exceeds the ${MAX_FILE_SIZE / (1024 * 1024)}MB size limit.`,
-          file: endorsementFile.originalname,
-          sizeMb: (endorsementFile.size / (1024 * 1024)).toFixed(2),
-        });
-      }
-      finalEndorsementUrl = await saveFile(endorsementFile, `calls/${targetCallId}/endorsements`, client);
-    }
-
     if (!finalConceptUrl) {
       return res.status(400).json({
         success: false,
@@ -291,16 +297,15 @@ const submitConceptProposal = async (req, res, next) => {
       });
     }
 
-    if (!finalEndorsementUrl) {
-      return res.status(400).json({
-        success: false,
-        message: 'Endorsement form document (endorsement_file) is required.',
-      });
-    }
+    const finalEndorsementUrl = await saveFile(endorsementFile, `calls/${targetCallId}/endorsements`, client);
 
     // ==========================================
     // 6. Insert Into public.concept_proposals
     // ==========================================
+    // A staff decision may have changed while the documents were uploading.
+    if (await hasFailedScreening(supabase.admin || client, userId)) {
+      return res.status(403).json({ success: false, code: 'PROPOSAL_SUBMISSION_LOCKED', message: SUBMISSION_LOCK_MESSAGE });
+    }
     const { data: currentCall, error: currentCallError } = await client.from('call_for_proposals')
       .select('id, status, start_date, end_date').eq('id', targetCallId).maybeSingle();
     if (currentCallError) throw currentCallError;
