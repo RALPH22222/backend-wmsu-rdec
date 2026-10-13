@@ -316,7 +316,7 @@ const getContractsHandler = async (req, res, next) => {
             id: contract.id,
             contractFileUrl: contract.contract_file_url,
             isNotarized: Boolean(contract.is_notarized),
-            submittedAt: contract.created_at,
+            submittedAt: contract.is_notarized ? contract.created_at : null,
           } : null,
         };
       });
