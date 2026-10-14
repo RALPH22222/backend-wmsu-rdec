@@ -387,6 +387,8 @@ const validateInput = async (db, input) => {
 
   if (isScreening) {
     if (input.screeningDeliveryMode !== undefined && !['direct', 'hold'].includes(input.screeningDeliveryMode)) throw fail(400, 'Choose direct sending or hold for approval.');
+    if (input.screeningDeliveryMode !== undefined && ['coordinator', 'director', 'vicePresident'].some((key) => !cleanName(signatories[key]) || cleanName(signatories[key]).length > 200)) throw fail(400, 'Enter the names of all three letter signatories (at most 200 characters each).');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(letterDate) || !Number.isFinite(Date.parse(`${letterDate}T12:00:00Z`)) || new Date(`${letterDate}T12:00:00Z`).toISOString().slice(0, 10) !== letterDate) throw fail(400, 'Enter a valid letter date.');
     screening = await single(db.from('preliminary_screenings').select('decision,rejection_reason').eq('proposal_id', conceptId).maybeSingle());
     if (!screening) throw fail(400, 'Preliminary screening has not been conducted for this proposal.');
     recipient = await single(db.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', concept.proponent_id).maybeSingle());
