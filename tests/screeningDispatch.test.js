@@ -7,7 +7,7 @@ const { newDispatch, previewScreeningDispatch, dispatchScreeningLetter, approveS
 // In-memory query double applies the same version predicate used for concurrent writes.
 function fixture(decision = 'PASS', hold = false) {
   const person = { id: 'owner', first_name: 'Test', last_name: 'Proponent', email: 'test@example.org' };
-  const reason = decision === 'FAIL' ? 'Explain the research method and revise the budget.' : '';
+  const reason = decision === 'FAIL' ? 'Explain the research method and revise the budget.' : 'Clarify the objectives in the detailed proposal.';
   const letter = {
     id: 'letter', concept_proposal_id: 'concept', recipient_id: person.id, template_code: CODES.screening,
     letter_date: '2026-10-14', issued_at: '2026-10-14T01:00:00Z',
@@ -50,6 +50,9 @@ test('PASS and FAIL send a PDF once; failed letter includes rejection reasons', 
     sent++;
     assert.equal(message.attachments[0].contentType, 'application/pdf');
     assert.equal(message.to.address, 'test@example.org');
+    const feedback = sent === 1 ? 'Clarify the objectives in the detailed proposal.' : 'Explain the research method and revise the budget.';
+    assert.ok(message.html.includes(feedback));
+    assert.ok(message.text.includes(feedback));
     return { accepted: ['test@example.org'], messageId: `message-${sent}` };
   });
   for (const decision of ['PASS', 'FAIL']) {

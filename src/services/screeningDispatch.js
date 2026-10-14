@@ -105,7 +105,7 @@ const dispatchScreeningLetter = async (db, id, channel, actorId, generatePdf, di
     ]);
     if (!latestScreening || latestScreening.decision !== screening.decision || (latestScreening.rejection_reason || '') !== (screening.rejection_reason || '') || !latestPerson || previewDigest(letter, latestPerson) !== digest) throw fail(409, 'The screening result or recipient changed while preparing the email. Review the letter again before sending.');
     attemptedEmail = true;
-    messageId = await sendScreeningEmail({ recipient: { name: fullName(person), email: person.email }, title: variables.title, decision: screening.decision, pdf, idempotencyKey: letter.template_variables.dispatch.emailKey });
+    messageId = await sendScreeningEmail({ recipient: { name: fullName(person), email: person.email }, title: variables.title, decision: screening.decision, comments: screening.rejection_reason, pdf, idempotencyKey: letter.template_variables.dispatch.emailKey });
   } catch (error) {
     const uncertain = attemptedEmail && (error.code === 'DELIVERY_UNCERTAIN' || error.name === 'TimeoutError' || error.name === 'AbortError' || error instanceof TypeError);
     const message = error.status === 409 ? error.message : uncertain ? 'Email delivery could not be confirmed. Check the email provider log before retrying.' : 'Email could not be sent. Check the sender configuration and try again.';

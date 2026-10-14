@@ -42,7 +42,7 @@ const renderOfficialLetter = ({
   const result = screeningDecision === 'PASS' ? 'PASSED' : 'DID NOT PASS';
   const resultMessage = screeningDecision === 'PASS'
     ? 'You may now proceed with the preparation and submission of the full detailed research proposal using the prescribed institutional template.'
-    : `The proposal is not endorsed to proceed to the detailed-proposal stage at this time.${screeningReason ? ` The recorded screening feedback is: ${escapeHtml(screeningReason)}` : ''}`;
+    : 'The proposal is not endorsed to proceed to the detailed-proposal stage at this time.';
 
   const headerHtml = `
     <header>
@@ -62,6 +62,7 @@ const renderOfficialLetter = ({
       <p>This has reference to your concept proposal entitled “${project}” submitted to the Research Development and Evaluation Center (RDEC) for possible funding.</p>
       <p>The proposal underwent preliminary screening and validation by the Research Project Development Unit. We are writing to inform you that your proposal <strong>${result}</strong> the preliminary screening.</p>
       <p>${resultMessage}</p>
+      ${screeningReason ? `<p><strong>RPDU screening comments:</strong><br>${escapeHtml(screeningReason).replace(/\r?\n/g, '<br>')}</p>` : ''}
       <p>Should you need clarification regarding the result, please coordinate with RDEC-RPDU.</p>
     ` : `
       <p>In recognition of your track record in research and publication, I wish to invite you as Technical Reviewer for the research proposal entitled “${project}” which was endorsed to Research Development and Evaluation Center (RDEC) for funding.</p>
