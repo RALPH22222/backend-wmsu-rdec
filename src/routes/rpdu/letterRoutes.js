@@ -9,6 +9,8 @@ const { requireAuth } = require('../../middlewares/auth/requireAuth');
 const { CODES, fullName, renderLetter } = require('../../services/letterTemplates');
 const { clearanceProblem } = require('../../services/technicalClearance');
 const contractRoutes = require('./contractRoutes');
+const { newDispatch, portalVisible } = require('../../services/screeningDispatch');
+const screeningDispatchRoutes = require('./screeningDispatchRoutes');
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -52,7 +54,7 @@ const single = async (query) => {
 const inlineSealsInHtml = (html) => {
   if (!html || typeof html !== 'string') return html;
   try {
-    const frontendPublic = path.resolve(__dirname, '../../../../frontend/public');
+    const frontendPublic = path.resolve(__dirname, '../../../../wmsu-rdec/public');
     const wmsuPath = path.join(frontendPublic, 'WMSU.png');
     const rdecPath = path.join(frontendPublic, 'RDEC-WMSU.png');
 
@@ -198,7 +200,7 @@ router.get('/mine', async (req, res, next) => {
       .eq('recipient_id', req.user.id)
       .order('issued_at', { ascending: false });
     if (templateCode) query = query.eq('template_code', templateCode);
-    res.json({ success: true, data: await rows(query) });
+    res.json({ success: true, data: (await rows(query)).filter(portalVisible) });
   } catch (error) { next(error); }
 });
 
@@ -225,11 +227,11 @@ router.get('/mine/:id', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) throw fail(400, 'Invalid letter ID.');
     const letter = await single(client().from('official_letters')
-      .select('id,rendered_html,template_variables')
+      .select('id,template_code,rendered_html,template_variables')
       .eq('id', req.params.id)
       .eq('recipient_id', req.user.id)
       .maybeSingle());
-    if (!letter) throw fail(404, 'Issued letter not found.');
+    if (!letter || !portalVisible(letter)) throw fail(404, 'Issued letter not found.');
     res.json({ success: true, data: letter });
   } catch (error) { next(error); }
 });
@@ -243,6 +245,8 @@ router.use(async (req, res, next) => {
     next();
   } catch (error) { next(error); }
 });
+
+router.use('/screening-dispatch', screeningDispatchRoutes(generatePdfFromHtml));
 
 router.get('/contract-context/:conceptId', async (req, res, next) => {
   try {
@@ -506,17 +510,26 @@ router.post('/issue', async (req, res, next) => {
     }
 
     // Letters and Certificates are stored in official_letters
-    const existing = await single(req.lettersDb.from('official_letters').select('id')
+    const existing = await single(req.lettersDb.from('official_letters').select('id,template_variables')
       .eq('concept_proposal_id', conceptId).eq('template_code', templateCode).eq('recipient_id', letter.recipientId).maybeSingle());
 
     let recordData;
+    if (templateCode === CODES.screening) {
+      if (['sending', 'unknown'].includes(existing?.template_variables?.dispatch?.emailStatus)) throw fail(409, 'Resolve the current email delivery status before regenerating this letter.');
+      letter.variables.dispatch = newDispatch();
+    }
     if (existing) {
-      const { data, error } = await req.lettersDb.from('official_letters').update({
+      let updateQuery = req.lettersDb.from('official_letters').update({
         letter_date: letter.letterDate,
         template_variables: letter.variables,
         rendered_html: letter.html,
         issued_by: req.user.id,
-      }).eq('id', existing.id).select('id,issued_at').single();
+      }).eq('id', existing.id);
+      if (templateCode === CODES.screening) {
+        const version = existing.template_variables?.dispatch?.version;
+        updateQuery = version ? updateQuery.eq('template_variables->dispatch->>version', version) : updateQuery.is('template_variables->dispatch->>version', null);
+      }
+      const { data, error } = await updateQuery.select('id,issued_at').single();
       if (error) throw fail(503, `Letter could not be updated: ${error.message}`);
       recordData = data;
     } else {
