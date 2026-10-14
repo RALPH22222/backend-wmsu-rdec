@@ -270,6 +270,52 @@ router.get('/', async (req, res) => {
 });
 
 /**
+ * GET /api/memos/:id
+ * Retrieve a single memorandum by ID
+ */
+router.get('/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const client = supabase.admin || supabase;
+
+    try {
+      const { data, error } = await client
+        .from('memorandums')
+        .select(`
+          *,
+          concept_proposals (
+            id,
+            title,
+            users:proponent_id (
+              first_name,
+              last_name,
+              college_department
+            )
+          )
+        `)
+        .eq('id', id)
+        .maybeSingle();
+
+      if (!error && data) {
+        return res.json({ success: true, data: normalizeMemo(data) });
+      }
+    } catch {
+      // Table does not exist yet; fall back to memory
+    }
+
+    const found = memoryMemos.find((m) => m.id === id);
+    if (found) {
+      return res.json({ success: true, data: normalizeMemo(found) });
+    }
+
+    return res.status(404).json({ success: false, message: 'Memorandum not found.' });
+  } catch (err) {
+    console.error('Error in GET /api/memos/:id:', err);
+    res.status(500).json({ success: false, message: 'Failed to retrieve memorandum.' });
+  }
+});
+
+/**
  * POST /api/memos
  * Upload and dispatch a memo (RPDU & Admin only)
  */
