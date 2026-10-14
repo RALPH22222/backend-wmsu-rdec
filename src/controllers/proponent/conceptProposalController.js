@@ -318,7 +318,8 @@ const submitConceptProposal = async (req, res, next) => {
       updated_at: new Date().toISOString(),
     };
 
-    const { data: insertedProposal, error: insertErr } = await client
+    // Eligibility and ownership are enforced above; titleExists also requires this backend client.
+    const { data: insertedProposal, error: insertErr } = await supabase.admin
       .from('concept_proposals')
       .insert(insertPayload)
       .select('*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(id, first_name, last_name, email, departments:department_id(name))')

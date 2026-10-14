@@ -3,7 +3,7 @@ const { CODES, fullName } = require('./letterTemplates');
 const { emailConfigured, sendScreeningEmail } = require('./screeningMail');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
-const newDispatch = () => ({ version: randomUUID(), portalSentAt: null, emailStatus: 'not_sent' });
+const newDispatch = (hold = false) => ({ version: randomUUID(), portalSentAt: null, emailStatus: 'not_sent', approvalRequired: hold });
 // Existing letters were published when issued. Keep those recipient records accessible.
 const portalVisible = (letter) => letter.template_code !== CODES.screening || !letter.template_variables?.dispatch || Boolean(letter.template_variables.dispatch.portalSentAt);
 const read = async (query) => { const { data, error } = await query; if (error) throw fail(503, 'Unable to read screening dispatch records.'); return data; };
@@ -37,7 +37,27 @@ const summary = (letter, recipient) => {
     emailStatus: dispatch.emailStatus || 'not_sent', emailSentAt: dispatch.emailSentAt || null,
     emailTo: dispatch.emailTo || '', emailError: dispatch.emailError || '',
     version: dispatch.version || null,
+    approvalRequired: Boolean(dispatch.approvalRequired), approvedAt: dispatch.approvedAt || null,
+    approvalName: dispatch.approvalName || '',
   };
+};
+
+const getProposalScreeningLetter = async (db, proposalId) => {
+  const letter = await read(db.from('official_letters').select('*').eq('concept_proposal_id', proposalId).eq('template_code', CODES.screening).maybeSingle());
+  if (!letter) return null;
+  const preview = await previewScreeningDispatch(db, letter.id);
+  return { ...summary(letter), ...preview, variables: letter.template_variables, letterDate: letter.letter_date };
+};
+
+const approveScreeningLetter = async (db, id, actorId, input) => {
+  let letter = await read(db.from('official_letters').select('*').eq('id', id).eq('template_code', CODES.screening).maybeSingle());
+  if (!letter) throw fail(404, 'Screening letter not found.');
+  if (input?.confirmed !== true || typeof input.approvalName !== 'string' || !input.approvalName.trim() || input.approvalName.trim().length > 200) throw fail(400, 'Confirm approval was obtained and record the approving signatory’s name.');
+  const preview = await previewScreeningDispatch(db, id);
+  if (input.digest !== preview.digest || input.version !== (letter.template_variables?.dispatch?.version || null)) throw fail(409, 'The letter changed. Review it again before recording approval.');
+  if (!letter.template_variables?.dispatch?.approvalRequired) throw fail(409, 'This letter does not require approval.');
+  if (!letter.template_variables.dispatch.approvedAt) letter = await updateDispatch(db, letter, { approvedAt: new Date().toISOString(), approvedBy: actorId, approvalName: input.approvalName.trim() });
+  return summary(letter);
 };
 
 const listScreeningDispatch = async (db) => {
@@ -62,6 +82,7 @@ const dispatchScreeningLetter = async (db, id, channel, actorId, generatePdf, di
   const variables = letter.template_variables || {};
   if (!screening || screening.decision !== variables.screeningDecision || (screening.rejection_reason || '') !== (variables.screeningReason || '')) throw fail(409, 'Screening feedback changed after this letter was generated. Regenerate the letter before sending.');
   const previous = variables.dispatch || {};
+  if (previous.approvalRequired && !previous.approvedAt) throw fail(409, 'This letter is held for approval/signature. Record approval before sending.');
   const wantsEmail = channel !== 'portal' && previous.emailStatus !== 'sent';
   const wantsPortal = channel !== 'email' && !portalVisible(letter);
   if (previous.emailStatus === 'sending' || previous.emailStatus === 'unknown') throw fail(409, 'An email is in progress or its outcome is uncertain. Check the sending mailbox before another dispatch.');
@@ -97,4 +118,4 @@ const dispatchScreeningLetter = async (db, id, channel, actorId, generatePdf, di
   return summary(letter, person);
 };
 
-module.exports = { newDispatch, portalVisible, listScreeningDispatch, previewScreeningDispatch, dispatchScreeningLetter };
+module.exports = { newDispatch, portalVisible, listScreeningDispatch, previewScreeningDispatch, dispatchScreeningLetter, getProposalScreeningLetter, approveScreeningLetter };

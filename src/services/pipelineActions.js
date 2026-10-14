@@ -40,6 +40,7 @@ const mustLoad = async (db, proposalId) => {
 
 const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
   const row = await mustLoad(db, proposalId);
+  if (!queries.technicalReviewReady(row)) throw fail(409, 'AIHR clearance and any required en banc approval are needed before technical review.');
   const { data: candidate, error } = await db.from('users').select('id, role, department_id').eq('id', evaluatorId).maybeSingle();
   if (error) throw fail(503, `Unable to read the evaluator: ${error.message}`);
   if (!candidate) throw fail(404, 'Evaluator not found.');
@@ -189,10 +190,7 @@ const submitDetailedProposal = async (db, { conceptProposalId, userId, file }) =
   if (!concept || concept.proponent_id !== userId) throw fail(404, 'Concept proposal not found.');
   const screening = Array.isArray(concept.screening) ? concept.screening[0] : concept.screening;
   if (screening?.decision !== 'PASS') throw fail(409, 'Only concept proposals that passed preliminary screening can submit a detailed proposal.');
-  const cleared = aihrRules.isClearedForDetailedSubmission({
-    screeningDecision: screening?.decision || null, verdict: one(concept.aihr)?.verdict || null, outcome: one(concept.en_banc)?.outcome || null, detailedSubmitted: false,
-  });
-  if (!cleared) throw fail(409, 'The concept proposal has not been cleared by the AIHR and en banc deliberation yet.');
+  if (!aihrRules.isClearedForDetailedSubmission({ screeningDecision: screening.decision, verdict: one(concept.aihr)?.verdict, outcome: one(concept.en_banc)?.outcome })) throw fail(409, 'This proposal was not approved at AIHR or en banc and is closed for submission.');
   const existing = Array.isArray(concept.detail) ? concept.detail[0] : concept.detail;
   if (existing && !rules.isPlaceholderUrl(existing.detailed_file_url, process.env.SUPABASE_URL)) throw fail(409, 'A detailed proposal has already been submitted for this concept.');
 
@@ -222,6 +220,8 @@ const submitDetailedProposal = async (db, { conceptProposalId, userId, file }) =
   // A placeholder row may already carry a full panel; open the review straight away in that case.
   const { count, error: countError } = await db.from('technical_reviews').select('id', { count: 'exact', head: true }).eq('detailed_proposal_id', proposalId);
   if (countError) throw fail(503, `Unable to count the panel: ${countError.message}`);
+  const cleared = aihrRules.isClearedForTechnicalReview({ screeningDecision: screening.decision, verdict: one(concept.aihr)?.verdict, outcome: one(concept.en_banc)?.outcome });
+  if (count && !cleared) throw fail(409, 'This existing panel requires AIHR clearance before the manuscript can be submitted.');
   const status = rules.statusAfterAssignment(rules.STATUS.PENDING_ASSIGNMENT, count || 0);
   const url = await storeProposalFile(db, proposalId, 'manuscript', file);
   // Compare-and-set on the state we checked: a concurrent submit or Letter-Desk edit makes this match zero rows.
@@ -231,7 +231,7 @@ const submitDetailedProposal = async (db, { conceptProposalId, userId, file }) =
   const { data: updated, error: updateError } = await update.select('id');
   if (updateError) throw fail(503, `Unable to save the detailed proposal: ${updateError.message}`);
   if (!updated || updated.length === 0) throw fail(409, 'The proposal changed while you were uploading. Refresh and try again.');
-  await appendHistory(db, { proposalId, status, round: 1, note: 'Detailed proposal submitted', by: userId });
+  await appendHistory(db, { proposalId, status, round: 1, note: cleared ? 'Detailed proposal submitted after clearance' : 'Detailed proposal received for AIHR', by: userId });
   return queries.toProponentProposal(await mustLoad(db, proposalId));
 };
 

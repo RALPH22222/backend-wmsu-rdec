@@ -3,6 +3,7 @@ const supabase = require('../../config/supabase');
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
 
 const { fetchScreeningProposals } = require('../../services/screeningProposals');
+const { validateScreeningReview } = require('../../services/screeningValidation');
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -50,11 +51,15 @@ router.put('/proposals/:id', async (req, res, next) => {
     }
     const proposal = await fetchScreeningProposals(req.screeningDb, req.params.id);
     if (!proposal) return res.status(404).json({ success: false, message: 'Concept proposal not found.' });
+    const review = validateScreeningReview(decision, req.body.reviewDetails);
+    if (review.error) return res.status(400).json({ success: false, message: review.error });
+    if (decision === 'PASS' && !proposal.attachments.some((file) => file.category === 'endorsement_pdf')) return res.status(400).json({ success: false, message: 'An endorsement document is required before passing screening.' });
     const payload = {
       proposal_id: req.params.id,
       decision,
       rejection_reason: typeof remarks === 'string' && remarks.trim() ? remarks.trim() : null,
       reviewed_by: req.user.id,
+      review_details: review.value,
       reviewed_at: new Date().toISOString(),
     };
     await query(req.screeningDb.from('preliminary_screenings').upsert(payload, { onConflict: 'proposal_id' }).select('id'));

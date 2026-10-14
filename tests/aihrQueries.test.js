@@ -28,22 +28,22 @@ test('toAihrConcept shapes a queued conditionally approved concept and ignores a
   assert.equal(concept.aihr.loggedBy, 'Rico Santos');
   assert.equal(concept.enBanc, null);
   assert.equal(concept.detailedProposal, null);
-  assert.equal(concept.canLogVerdict, true);
-  assert.equal(concept.canDeliberate, true);
+  assert.equal(concept.canLogVerdict, false);
+  assert.equal(concept.canDeliberate, false);
   assert.equal(concept.researchAgenda, 'Disaster resilience');
   assert.equal(concept.proposedBudget, 250000);
   assert.deepEqual(concept.proponent, { id: 'Ana-id', name: 'Ana Reyes', department: 'CCS' });
   assert.equal(concept.screenedAt, '2026-09-10T00:00:00Z');
 });
 
-test('toAihrConcept reports DETAILED_SUBMITTED for a real upload once the verdict clears, and locks both actions', () => {
+test('a real upload preserves the AIHR stage and permits the verdict until technical work starts', () => {
   const base = row();
   const concept = toAihrConcept(row({
     aihr: [{ ...base.aihr[0], verdict: 'PASS' }],
     detail: [{ ...base.detail[0], detailed_file_url: `${process.env.SUPABASE_URL}/storage/v1/object/sign/proposals/d-1/manuscript.pdf` }],
   }));
-  assert.equal(concept.stage, 'DETAILED_SUBMITTED');
-  assert.deepEqual(concept.detailedProposal, { id: 'd-1', status: 'PENDING_ASSIGNMENT', submittedAt: '2026-10-03T00:00:00Z' });
-  assert.equal(concept.canLogVerdict, false);
+  assert.equal(concept.stage, 'CLEARED');
+  assert.deepEqual(concept.detailedProposal, { id: 'd-1', status: 'PENDING_ASSIGNMENT', submittedAt: '2026-10-03T00:00:00Z', fileUrl: `${process.env.SUPABASE_URL}/storage/v1/object/sign/proposals/d-1/manuscript.pdf` });
+  assert.equal(concept.canLogVerdict, true);
   assert.equal(concept.canDeliberate, false);
 });

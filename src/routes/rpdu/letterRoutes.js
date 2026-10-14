@@ -386,6 +386,7 @@ const validateInput = async (db, input) => {
   let detail = null;
 
   if (isScreening) {
+    if (input.screeningDeliveryMode !== undefined && !['direct', 'hold'].includes(input.screeningDeliveryMode)) throw fail(400, 'Choose direct sending or hold for approval.');
     screening = await single(db.from('preliminary_screenings').select('decision,rejection_reason').eq('proposal_id', conceptId).maybeSingle());
     if (!screening) throw fail(400, 'Preliminary screening has not been conducted for this proposal.');
     recipient = await single(db.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', concept.proponent_id).maybeSingle());
@@ -510,13 +511,17 @@ router.post('/issue', async (req, res, next) => {
     }
 
     // Letters and Certificates are stored in official_letters
-    const existing = await single(req.lettersDb.from('official_letters').select('id,template_variables')
+    const existing = await single(req.lettersDb.from('official_letters').select('id,template_variables,rendered_html,issued_at')
       .eq('concept_proposal_id', conceptId).eq('template_code', templateCode).eq('recipient_id', letter.recipientId).maybeSingle());
 
     let recordData;
     if (templateCode === CODES.screening) {
+      if (req.body.screeningPreviewHash && req.body.screeningPreviewHash !== letter.hash) throw fail(409, 'The screening result changed after preview. Preview the letter again.');
+      if (Object.hasOwn(req.body, 'screeningVersion') && req.body.screeningVersion !== (existing?.template_variables?.dispatch?.version || null)) throw fail(409, 'The letter changed. Reload it before saving.');
+      const hold = req.body.screeningDeliveryMode ? req.body.screeningDeliveryMode === 'hold' : Boolean(existing?.template_variables?.dispatch?.approvalRequired);
+      if (existing?.rendered_html === letter.html && hold === Boolean(existing.template_variables?.dispatch?.approvalRequired)) return res.json({ success: true, data: { id: existing.id, issued_at: existing.issued_at } });
       if (['sending', 'unknown'].includes(existing?.template_variables?.dispatch?.emailStatus)) throw fail(409, 'Resolve the current email delivery status before regenerating this letter.');
-      letter.variables.dispatch = newDispatch();
+      letter.variables.dispatch = newDispatch(hold);
     }
     if (existing) {
       let updateQuery = req.lettersDb.from('official_letters').update({

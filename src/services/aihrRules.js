@@ -2,6 +2,7 @@
 const VERDICTS = Object.freeze(['PASS', 'CONDITIONALLY_APPROVED', 'FAIL']);
 const OUTCOMES = Object.freeze(['APPROVED_FOR_IMPLEMENTATION', 'NOT_APPROVED']);
 const STAGES = Object.freeze({
+  AWAITING_DETAILED: 'AWAITING_DETAILED',
   AWAITING_AIHR: 'AWAITING_AIHR',
   AIHR_FAILED: 'AIHR_FAILED',
   QUEUED_FOR_EN_BANC: 'QUEUED_FOR_EN_BANC',
@@ -15,13 +16,12 @@ const MAX_REMARKS = 5000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
- * Where a PASS-screened concept stands between screening and detailed submission; null when it never passed screening.
- * A submitted detailed proposal wins over the AIHR state: once the pipeline has started (including legacy rows with no
- * verdict), the stage is DETAILED_SUBMITTED whatever the verdict or outcome.
+ * Detailed proposals are collected after screening, before AIHR (manual 3.4).
  */
-const stageFor = ({ screeningDecision, verdict, outcome, detailedSubmitted }) => {
+const stageFor = ({ screeningDecision, verdict, outcome, detailedSubmitted, technicalStarted }) => {
   if (screeningDecision !== 'PASS') return null;
-  if (detailedSubmitted) return STAGES.DETAILED_SUBMITTED;
+  if (technicalStarted) return STAGES.DETAILED_SUBMITTED;
+  if (!detailedSubmitted && !verdict) return STAGES.AWAITING_DETAILED;
   if (!verdict) return STAGES.AWAITING_AIHR;
   if (verdict === 'FAIL') return STAGES.AIHR_FAILED;
   if (verdict === 'CONDITIONALLY_APPROVED') {
@@ -31,21 +31,25 @@ const stageFor = ({ screeningDecision, verdict, outcome, detailedSubmitted }) =>
   return STAGES.CLEARED;
 };
 
-const isClearedForDetailedSubmission = (args) => {
-  const stage = stageFor(args);
-  return stage === STAGES.CLEARED || stage === STAGES.DETAILED_SUBMITTED;
-};
+const isClearedForDetailedSubmission = ({ screeningDecision, verdict, outcome }) =>
+  screeningDecision === 'PASS' && verdict !== 'FAIL' && outcome !== 'NOT_APPROVED';
 
-const canLogVerdict = ({ screeningDecision, hasDecision, detailedSubmitted }) => {
+const isClearedForTechnicalReview = ({ screeningDecision, verdict, outcome }) =>
+  screeningDecision === 'PASS' && (verdict === 'PASS' ||
+    (verdict === 'CONDITIONALLY_APPROVED' && outcome === 'APPROVED_FOR_IMPLEMENTATION'));
+
+const canLogVerdict = ({ screeningDecision, hasDecision, detailedSubmitted, technicalStarted }) => {
   if (screeningDecision !== 'PASS') return { ok: false, reason: 'Only concepts that passed preliminary screening can be logged' };
-  if (detailedSubmitted) return { ok: false, reason: 'The detailed proposal has already been submitted' };
+  if (technicalStarted) return { ok: false, reason: 'Technical review has already started' };
+  if (!detailedSubmitted) return { ok: false, reason: 'Collect the detailed proposal before AIHR' };
   if (hasDecision) return { ok: false, reason: 'Withdraw the en banc decision before changing the verdict' };
   return { ok: true };
 };
 
-const canDeliberate = ({ verdict, detailedSubmitted }) => {
+const canDeliberate = ({ verdict, detailedSubmitted, technicalStarted }) => {
   if (verdict !== 'CONDITIONALLY_APPROVED') return { ok: false, reason: 'Only conditionally approved proposals go to en banc deliberation' };
-  if (detailedSubmitted) return { ok: false, reason: 'The detailed proposal has already been submitted' };
+  if (technicalStarted) return { ok: false, reason: 'Technical review has already started' };
+  if (!detailedSubmitted) return { ok: false, reason: 'Collect the detailed proposal before deliberation' };
   return { ok: true };
 };
 
@@ -86,5 +90,5 @@ const validateDeliberationInput = ({ outcome, note, deliberatedOn }) => {
 
 module.exports = {
   VERDICTS, OUTCOMES, STAGES, QUALIFYING_SCORE, MAX_SCORE, MAX_REMARKS,
-  stageFor, isClearedForDetailedSubmission, canLogVerdict, canDeliberate, validateVerdictInput, validateDeliberationInput,
+  stageFor, isClearedForDetailedSubmission, isClearedForTechnicalReview, canLogVerdict, canDeliberate, validateVerdictInput, validateDeliberationInput,
 };

@@ -2,36 +2,43 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const rules = require('../src/services/aihrRules');
 
-test('stageFor derives the AIHR stage from screening, verdict, outcome and submission', () => {
-  const s = (over) => rules.stageFor({ screeningDecision: 'PASS', verdict: null, outcome: null, detailedSubmitted: false, ...over });
-  assert.equal(rules.stageFor({ screeningDecision: 'FAIL', verdict: 'PASS', outcome: null, detailedSubmitted: false }), null, 'only PASS-screened concepts have a stage');
-  assert.equal(rules.stageFor({ screeningDecision: null, verdict: null, outcome: null, detailedSubmitted: false }), null);
-  assert.equal(s({}), 'AWAITING_AIHR');
-  assert.equal(s({ verdict: 'FAIL' }), 'AIHR_FAILED');
-  assert.equal(s({ verdict: 'CONDITIONALLY_APPROVED' }), 'QUEUED_FOR_EN_BANC');
-  assert.equal(s({ verdict: 'CONDITIONALLY_APPROVED', outcome: 'NOT_APPROVED' }), 'NOT_APPROVED');
-  assert.equal(s({ verdict: 'CONDITIONALLY_APPROVED', outcome: 'APPROVED_FOR_IMPLEMENTATION' }), 'CLEARED');
-  assert.equal(s({ verdict: 'PASS' }), 'CLEARED');
-  assert.equal(s({ verdict: 'PASS', detailedSubmitted: true }), 'DETAILED_SUBMITTED');
-  assert.equal(s({ detailedSubmitted: true }), 'DETAILED_SUBMITTED', 'a submitted detailed proposal wins over a missing verdict');
-  assert.equal(s({ verdict: 'FAIL', detailedSubmitted: true }), 'DETAILED_SUBMITTED');
-  assert.equal(s({ verdict: 'CONDITIONALLY_APPROVED', detailedSubmitted: true }), 'DETAILED_SUBMITTED');
-  assert.equal(rules.isClearedForDetailedSubmission({ screeningDecision: 'PASS', verdict: null, outcome: null, detailedSubmitted: true }), true);
-  assert.equal(rules.isClearedForDetailedSubmission({ screeningDecision: 'PASS', verdict: 'PASS', outcome: null, detailedSubmitted: false }), true);
-  assert.equal(rules.isClearedForDetailedSubmission({ screeningDecision: 'PASS', verdict: 'CONDITIONALLY_APPROVED', outcome: null, detailedSubmitted: false }), false);
-  assert.equal(rules.isClearedForDetailedSubmission({ screeningDecision: 'PASS', verdict: null, outcome: null, detailedSubmitted: false }), false);
-  assert.equal(rules.isClearedForDetailedSubmission({ screeningDecision: 'FAIL', verdict: 'PASS', outcome: null, detailedSubmitted: false }), false);
+test('manual 3.4 collects detailed proposals before AIHR, then gates technical review', () => {
+  const facts = { screeningDecision: 'PASS', verdict: null, outcome: null, detailedSubmitted: false };
+  assert.equal(rules.stageFor(facts), 'AWAITING_DETAILED');
+  assert.equal(rules.isClearedForDetailedSubmission(facts), true);
+  assert.equal(rules.isClearedForTechnicalReview(facts), false);
+  assert.equal(rules.canLogVerdict(facts).ok, false);
+  const received = { ...facts, detailedSubmitted: true };
+  assert.equal(rules.stageFor(received), 'AWAITING_AIHR');
+  assert.equal(rules.canLogVerdict(received).ok, true);
+  const conditional = { ...received, verdict: 'CONDITIONALLY_APPROVED' };
+  assert.equal(rules.stageFor(conditional), 'QUEUED_FOR_EN_BANC');
+  assert.equal(rules.canDeliberate(conditional).ok, true);
+  assert.equal(rules.isClearedForTechnicalReview(conditional), false);
+  for (const cleared of [{ ...received, verdict: 'PASS' }, { ...conditional, outcome: 'APPROVED_FOR_IMPLEMENTATION' }]) {
+    assert.equal(rules.stageFor(cleared), 'CLEARED');
+    assert.equal(rules.isClearedForTechnicalReview(cleared), true);
+    assert.equal(rules.stageFor({ ...cleared, technicalStarted: true }), 'DETAILED_SUBMITTED');
+  }
+  assert.equal(rules.stageFor({ ...received, verdict: 'FAIL' }), 'AIHR_FAILED');
+  assert.equal(rules.stageFor({ ...conditional, outcome: 'NOT_APPROVED' }), 'NOT_APPROVED');
+  assert.equal(rules.isClearedForDetailedSubmission({ ...facts, verdict: 'FAIL' }), false);
+  assert.equal(rules.isClearedForDetailedSubmission({ ...facts, outcome: 'NOT_APPROVED' }), false);
+  assert.equal(rules.stageFor({ ...facts, screeningDecision: 'FAIL' }), null);
+  assert.equal(rules.isClearedForDetailedSubmission({ ...facts, screeningDecision: 'FAIL' }), false);
+  assert.equal(rules.isClearedForTechnicalReview({ ...facts, screeningDecision: 'FAIL', verdict: 'PASS' }), false);
 });
 
-test('canLogVerdict and canDeliberate refuse with the documented reasons in order', () => {
-  assert.deepEqual(rules.canLogVerdict({ screeningDecision: 'PASS', hasDecision: false, detailedSubmitted: false }), { ok: true });
-  assert.equal(rules.canLogVerdict({ screeningDecision: 'FAIL', hasDecision: false, detailedSubmitted: false }).reason, 'Only concepts that passed preliminary screening can be logged');
-  assert.equal(rules.canLogVerdict({ screeningDecision: 'PASS', hasDecision: true, detailedSubmitted: true }).reason, 'The detailed proposal has already been submitted');
-  assert.equal(rules.canLogVerdict({ screeningDecision: 'PASS', hasDecision: true, detailedSubmitted: false }).reason, 'Withdraw the en banc decision before changing the verdict');
-  assert.deepEqual(rules.canDeliberate({ verdict: 'CONDITIONALLY_APPROVED', detailedSubmitted: false }), { ok: true });
-  assert.equal(rules.canDeliberate({ verdict: 'PASS', detailedSubmitted: false }).reason, 'Only conditionally approved proposals go to en banc deliberation');
-  assert.equal(rules.canDeliberate({ verdict: null, detailedSubmitted: false }).reason, 'Only conditionally approved proposals go to en banc deliberation');
-  assert.equal(rules.canDeliberate({ verdict: 'CONDITIONALLY_APPROVED', detailedSubmitted: true }).reason, 'The detailed proposal has already been submitted');
+test('AIHR edits are locked by technical work or an en banc decision, not by detailed upload', () => {
+  const facts = { screeningDecision: 'PASS', detailedSubmitted: true, hasDecision: false, verdict: 'CONDITIONALLY_APPROVED' };
+  assert.equal(rules.canLogVerdict(facts).ok, true);
+  assert.equal(rules.canDeliberate(facts).ok, true);
+  assert.equal(rules.canLogVerdict({ ...facts, technicalStarted: true }).ok, false);
+  assert.equal(rules.canDeliberate({ ...facts, technicalStarted: true }).ok, false);
+  assert.equal(rules.canLogVerdict({ ...facts, hasDecision: true }).ok, false);
+  assert.equal(rules.canLogVerdict({ ...facts, screeningDecision: 'FAIL' }).ok, false);
+  assert.equal(rules.canDeliberate({ ...facts, verdict: 'PASS' }).ok, false);
+  assert.equal(rules.canDeliberate({ ...facts, detailedSubmitted: false }).ok, false);
 });
 
 test('validateVerdictInput returns every error in order, parses the score, and warns around 70 points', () => {
@@ -69,6 +76,6 @@ test('validateDeliberationInput returns every error in order', () => {
 test('vocabulary constants', () => {
   assert.deepEqual(rules.VERDICTS, ['PASS', 'CONDITIONALLY_APPROVED', 'FAIL']);
   assert.deepEqual(rules.OUTCOMES, ['APPROVED_FOR_IMPLEMENTATION', 'NOT_APPROVED']);
-  assert.deepEqual(Object.keys(rules.STAGES), ['AWAITING_AIHR', 'AIHR_FAILED', 'QUEUED_FOR_EN_BANC', 'NOT_APPROVED', 'CLEARED', 'DETAILED_SUBMITTED']);
+  assert.deepEqual(Object.keys(rules.STAGES), ['AWAITING_DETAILED', 'AWAITING_AIHR', 'AIHR_FAILED', 'QUEUED_FOR_EN_BANC', 'NOT_APPROVED', 'CLEARED', 'DETAILED_SUBMITTED']);
   assert.equal(rules.QUALIFYING_SCORE, 70);
 });

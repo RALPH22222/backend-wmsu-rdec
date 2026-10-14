@@ -157,7 +157,7 @@ test('splitConcepts separates cleared concepts from pending ones by AIHR stage',
     concept('e', { verdict: 'PASS' }, null, { id: 'dp2', detailed_file_url: 'https://example.supabase.co/storage/v1/object/sign/proposals/x' }),
     concept('f', { verdict: 'FAIL' }, null, null),
   ]);
-  assert.deepEqual(eligibleConcepts.map((c) => c.id), ['c', 'd'], 'cleared and no real manuscript (placeholder counts as none)');
-  assert.deepEqual(pendingConcepts.map((c) => [c.id, c.stage]), [['a', 'AWAITING_AIHR'], ['b', 'QUEUED_FOR_EN_BANC'], ['f', 'AIHR_FAILED']]);
+  assert.deepEqual(eligibleConcepts.map((c) => c.id), ['a', 'b', 'c', 'd'], 'screening PASS unlocks upload before AIHR; placeholder counts as none');
+  assert.deepEqual(pendingConcepts.map((c) => [c.id, c.stage]), [['f', 'AIHR_FAILED']]);
   assert.equal(eligibleConcepts[0].screenedAt, '2026-10-01T00:00:00Z');
 });

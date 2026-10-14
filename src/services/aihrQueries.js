@@ -15,7 +15,7 @@ const CONCEPT_SELECT = `
     logger:users!aihr_results_logged_by_fkey(first_name, middle_name, last_name, suffix)),
   en_banc:en_banc_decisions(id, outcome, note, deliberated_on, decided_by, decided_at,
     decider:users!en_banc_decisions_decided_by_fkey(first_name, middle_name, last_name, suffix)),
-  detail:detailed_proposals(id, status, detailed_file_url, submitted_at)
+  detail:detailed_proposals(id, status, detailed_file_url, submitted_at, reviews:technical_reviews(id))
 `;
 
 const run = async (query, what) => {
@@ -43,6 +43,7 @@ const factsOf = (row) => {
     outcome: enBanc?.outcome || null,
     detailedSubmitted: Boolean(detail) && !pipelineRules.isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL),
     hasDecision: Boolean(enBanc),
+    technicalStarted: Boolean(detail && ((detail.reviews || []).length || detail.status !== 'PENDING_ASSIGNMENT')),
   };
 };
 
@@ -67,8 +68,7 @@ const toAihrConcept = (row) => {
     enBanc: enBanc ? {
       outcome: enBanc.outcome, note: enBanc.note || '', deliberatedOn: enBanc.deliberated_on, decidedBy: fullName(one(enBanc.decider)) || 'RPDU', decidedAt: enBanc.decided_at,
     } : null,
-    // Legacy rows may have a detailed proposal and no AIHR verdict; stageFor then reports DETAILED_SUBMITTED.
-    detailedProposal: facts.detailedSubmitted ? { id: detail.id, status: detail.status, submittedAt: detail.submitted_at } : null,
+    detailedProposal: facts.detailedSubmitted ? { id: detail.id, status: detail.status, submittedAt: detail.submitted_at, fileUrl: detail.detailed_file_url } : null,
     canLogVerdict: rules.canLogVerdict(facts).ok,
     canDeliberate: rules.canDeliberate(facts).ok,
   };

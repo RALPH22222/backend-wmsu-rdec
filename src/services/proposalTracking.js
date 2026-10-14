@@ -1,4 +1,6 @@
 const { clearanceProblem } = require('./technicalClearance');
+const { stageFor } = require('./aihrRules');
+const { isPlaceholderUrl } = require('./pipelineRules');
 
 const one = (value) => Array.isArray(value) ? value[0] : value;
 const many = (value) => Array.isArray(value) ? value : value ? [value] : [];
@@ -61,7 +63,21 @@ const formatTrackingProposal = (proposal) => {
     }
   }
 
-  const records = [proposal, screening, detail, ...reviews, ...evaluations, ...revisions, clearance, budget, contract, implementation].filter(Boolean);
+  if (!reviews.length && (!detail || detail.status === 'PENDING_ASSIGNMENT')) {
+    const aihrStage = stageFor({ screeningDecision: screening?.decision, verdict: one(proposal.aihr)?.verdict, outcome: one(proposal.en_banc)?.outcome, detailedSubmitted: Boolean(detail) && !isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL) });
+    const stages = {
+      AWAITING_DETAILED: ['Awaiting Detailed Proposal', 'Submit the detailed proposal before AIHR', 'Proponent'],
+      AWAITING_AIHR: ['Awaiting AIHR', 'Conduct AIHR and record its result', 'RPDU'],
+      QUEUED_FOR_EN_BANC: ['En Banc Deliberation', 'Record the en banc decision', 'RPDU'],
+      AIHR_FAILED: ['Not Qualified', 'Review the AIHR result', 'Proponent'],
+      NOT_APPROVED: ['Not Approved', 'Review the en banc result', 'Proponent'],
+    };
+    if (stages[aihrStage]) {
+      [stage, pendingAction, responsible] = stages[aihrStage];
+      destination = null;
+    }
+  }
+  const records = [proposal, screening, detail, one(proposal.aihr), one(proposal.en_banc), ...reviews, ...evaluations, ...revisions, clearance, budget, contract, implementation].filter(Boolean);
   const timestamps = records.flatMap((record) => [record.updated_at, record.created_at, record.submitted_at, record.reviewed_at, record.issued_at, record.completed_at, record.assigned_at])
     .filter((value) => value && Number.isFinite(Date.parse(value)));
   const lastUpdated = timestamps.sort((a, b) => Date.parse(b) - Date.parse(a))[0] || null;
@@ -101,6 +117,7 @@ const fetchProposalTracking = async (db) => {
       call:call_for_proposals(title),
       proponent:users!concept_proposals_proponent_id_fkey(first_name,middle_name,last_name,suffix),
       screening:preliminary_screenings!inner(decision,reviewed_at),
+      aihr:aihr_results(verdict,updated_at), en_banc:en_banc_decisions(outcome,decided_at),
       detail:detailed_proposals(*,
         reviews:technical_reviews(*), evaluations:aihr_evaluations(*),
         revisions:proposal_revisions(*), clearance:technical_clearances(*),

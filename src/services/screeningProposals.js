@@ -1,4 +1,5 @@
 const { localDate, localTime } = require('../utils/callWindow');
+const { isPlaceholderUrl } = require('./pipelineRules');
 
 const one = (value) => Array.isArray(value) ? value[0] : value;
 const name = (person) => person ? [person.first_name, person.middle_name, person.last_name, person.suffix].filter(Boolean).join(' ') : '';
@@ -13,6 +14,7 @@ const attachment = (url, category, fallback) => {
 const formatScreeningProposal = (proposal) => {
   const person = one(proposal.proponent);
   const screening = one(proposal.screening);
+  const detail = one(proposal.detail);
   const department = one(person?.departments)?.name || 'Not provided';
   const submitted = proposal.submitted_at;
   return {
@@ -48,6 +50,8 @@ const formatScreeningProposal = (proposal) => {
       attachment(proposal.endorsement_file_url, 'endorsement_pdf', 'Endorsement Form'),
     ].filter(Boolean),
     screeningRemarks: screening?.rejection_reason || '',
+    reviewDetails: screening?.review_details || null,
+    detailedProposal: detail && !isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL) ? { fileUrl: detail.detailed_file_url, submittedAt: detail.submitted_at } : null,
     failureReasons: screening?.decision === 'FAIL' && screening.rejection_reason ? [screening.rejection_reason] : [],
     screenedBy: name(one(screening?.reviewer)) || undefined,
     screenedById: screening?.reviewed_by || undefined,
@@ -59,13 +63,14 @@ const formatScreeningProposal = (proposal) => {
 const selection = `
   id,call_id,proponent_id,title,research_agenda,custom_research_agenda,proposed_budget,
   submitted_at,concept_paper_file_url,endorsement_file_url,
+  detail:detailed_proposals(detailed_file_url,submitted_at),
   call:call_for_proposals(title),
   proponent:users!concept_proposals_proponent_id_fkey(
     first_name,middle_name,last_name,suffix,email,college_department,is_eligible_to_submit,
     departments:department_id(name)
   ),
   screening:preliminary_screenings(
-    decision,rejection_reason,reviewed_at,reviewed_by,
+    decision,rejection_reason,reviewed_at,reviewed_by,review_details,
     reviewer:users!preliminary_screenings_reviewed_by_fkey(first_name,middle_name,last_name,suffix)
   )
 `;

@@ -10,7 +10,7 @@ const departmentOf = (person) => one(person?.departments)?.name || person?.colle
 
 const GRAPH_SELECT = `
   id, concept_proposal_id, proponent_id, detailed_file_url, submitted_at, updated_at, status, current_round,
-  concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, letters:official_letters(template_code, reviewIds:template_variables->reviewIds)),
+  concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, screening:preliminary_screenings(decision), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), letters:official_letters(template_code, reviewIds:template_variables->reviewIds)),
   proponent:users!detailed_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
   reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, created_at, updated_at,
     evaluator:users!technical_reviews_evaluator_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
@@ -67,8 +67,8 @@ const splitConcepts = (concepts) => {
     };
     const stage = aihrRules.stageFor(facts);
     const summary = { id: concept.id, title: concept.title, screenedAt: one(concept.screening)?.reviewed_at || null };
-    if (stage === aihrRules.STAGES.CLEARED) eligibleConcepts.push(summary);
-    else if (stage && stage !== aihrRules.STAGES.DETAILED_SUBMITTED) pendingConcepts.push({ ...summary, stage });
+    if (!facts.detailedSubmitted && aihrRules.isClearedForDetailedSubmission(facts)) eligibleConcepts.push(summary);
+    else if (stage && stage !== aihrRules.STAGES.CLEARED) pendingConcepts.push({ ...summary, stage });
   }
   return { eligibleConcepts, pendingConcepts };
 };
@@ -103,7 +103,19 @@ const historyOf = (row) => many(row.history).slice().sort((a, b) => Date.parse(a
 
 const manuscriptUrlOf = (row) => (rules.isPlaceholderUrl(row.detailed_file_url, process.env.SUPABASE_URL) ? null : row.detailed_file_url);
 
+const technicalReviewReady = (row) => {
+  const concept = one(row.concept);
+  return aihrRules.isClearedForTechnicalReview({ screeningDecision: one(concept?.screening)?.decision, verdict: one(concept?.aihr)?.verdict, outcome: one(concept?.en_banc)?.outcome });
+};
+
 const base = (row) => ({
+  technicalReviewReady: technicalReviewReady(row),
+  preReviewStage: row.status === 'PENDING_ASSIGNMENT' && !technicalReviewReady(row) ? aihrRules.stageFor({
+    screeningDecision: one(one(row.concept)?.screening)?.decision,
+    verdict: one(one(row.concept)?.aihr)?.verdict,
+    outcome: one(one(row.concept)?.en_banc)?.outcome,
+    detailedSubmitted: Boolean(manuscriptUrlOf(row)),
+  }) : null,
   id: row.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || 'Untitled proposal',
   status: row.status, currentRound: row.current_round, submittedAt: row.submitted_at, manuscriptUrl: manuscriptUrlOf(row),
 });
@@ -173,6 +185,6 @@ const toProponentProposal = (row) => {
 };
 
 module.exports = {
-  GRAPH_SELECT, fullName, loadProposalGraph, listProposalGraphs, listEvaluators, listMyReviewIds, splitConcepts, listMyConcepts,
+  GRAPH_SELECT, fullName, technicalReviewReady, loadProposalGraph, listProposalGraphs, listEvaluators, listMyReviewIds, splitConcepts, listMyConcepts,
   sortedReviews, invitationIssuedFor, toRpduProposal, toBlindReview, toProponentProposal,
 };
