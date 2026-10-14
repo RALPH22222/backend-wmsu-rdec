@@ -42,6 +42,8 @@ router.use('/evaluator/reviews', evaluatorReviewRoutes);
 router.use('/scheduling', inceptionRoutes);
 router.use('/inception', inceptionRoutes);
 router.use('/pipeline', require('./pipeline'));
+router.use('/memos', require('./rpdu/memoRoutes'));
+router.use('/rpdu/memos', require('./rpdu/memoRoutes'));
 router.use('/aihr', require('./aihr'));
 
 // Future Domain Mounts:
