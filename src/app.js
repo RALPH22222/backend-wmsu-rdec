@@ -27,8 +27,10 @@ app.put('/api/calls/:id', express.json({ limit: '22mb' }));
 // A full Proposal Action Sheet (19 comments up to 7,000 chars + other comments) exceeds the 100 kB default.
 // It must be registered here: the global parser below would answer 413 before a router-level parser ran.
 app.put('/api/pipeline/proposals/:id/action-sheets/:round', express.json({ limit: '1mb' }));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+
+// Documents, memos, and signed PDFs expand when encoded as base64 data URLs in JSON payloads.
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 
 // Root route

@@ -28,9 +28,12 @@ router.use('/departments', departmentRoutes);
 router.use('/legal', legalRoutes);
 
 // Proponent Module
+const budgetAllocationRoutes = require('./proponent/budgetAllocationRoutes');
 router.use('/profile', proponentProfileRoutes);
 router.use('/proponent/concept-proposals', conceptProposalRoutes);
 router.use('/concept-proposals', conceptProposalRoutes);
+router.use('/proponent/budget-allocations', budgetAllocationRoutes);
+router.use('/budget-allocations', budgetAllocationRoutes);
 
 // Call for Proposals & RPDU Module
 router.use('/calls', callRoutes);
@@ -44,6 +47,7 @@ router.use('/inception', inceptionRoutes);
 router.use('/pipeline', require('./pipeline'));
 router.use('/memos', require('./rpdu/memoRoutes'));
 router.use('/rpdu/memos', require('./rpdu/memoRoutes'));
+router.use('/rpdu/budget-allocations', require('./rpdu/budgetAllocationRoutes'));
 router.use('/aihr', require('./aihr'));
 
 // Future Domain Mounts:
