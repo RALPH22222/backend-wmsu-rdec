@@ -208,12 +208,3 @@ test('canForwardToReo evaluates the five gateway items', () => {
   const twoSeats = rules.canForwardToReo({ status: 'APPROVED', currentRound: 1, reviews: [seat('APPROVAL'), seat('APPROVAL')].map((s) => ({ ...s, submissions: [{ round: 1, recommendation: 'APPROVAL' }] })), revisions: [], hasClearance: true });
   assert.equal(twoSeats.items[1].ok, false, 'a panel of two never passes');
 });
-
-test('actsAsRpduHead: ADMIN always, RPDU only with the Head flag', () => {
-  assert.equal(rules.actsAsRpduHead({ role: 'ADMIN', isRpduHead: false }), true);
-  assert.equal(rules.actsAsRpduHead({ role: 'RPDU', isRpduHead: true }), true);
-  assert.equal(rules.actsAsRpduHead({ role: 'RPDU', isRpduHead: false }), false);
-  assert.equal(rules.actsAsRpduHead({ role: 'RPDU', isRpduHead: undefined }), false);
-  assert.equal(rules.actsAsRpduHead({ role: 'EVALUATOR', isRpduHead: true }), false);
-  assert.equal(rules.actsAsRpduHead({ role: 'PROPONENT' }), false);
-});

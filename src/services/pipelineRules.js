@@ -183,9 +183,6 @@ const canForwardToReo = ({ status, currentRound, reviews, revisions, hasClearanc
   return { ok: status === STATUS.APPROVED && items.every((item) => item.ok), items };
 };
 
-// Steps 7.1 (assign/remove evaluators) and 7.6 (revision cross-check) belong to the RPDU Head; ADMIN keeps full access.
-const actsAsRpduHead = ({ role, isRpduHead } = {}) => role === 'ADMIN' || (role === 'RPDU' && isRpduHead === true);
-
 const isPlaceholderUrl = (url, supabaseUrl) => {
   if (!url || typeof url !== 'string') return true;
   return !url.startsWith(`${String(supabaseUrl || '').replace(/\/$/, '')}/storage/`);
@@ -198,5 +195,5 @@ module.exports = {
   isTerminal, canTransition, canAssignEvaluator, canUnassign, statusAfterAssignment, statusAfterUnassignment,
   resolveRoundOutcome, normaliseChecklist, validateSubmission, canSubmitReview, canUploadRevision,
   blindLabelFor, blindCodeFor, isRoundClosed, isPlaceholderUrl,
-  isClosed, canCheckRevision, canForwardToReo, GATEWAY_LABELS, actsAsRpduHead,
+  isClosed, canCheckRevision, canForwardToReo, GATEWAY_LABELS,
 };

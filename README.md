@@ -114,17 +114,16 @@ npm run test:db
 
 ### Pipeline endpoints
 
-Technical evaluation pipeline for detailed proposals. Every route requires a Supabase Bearer token and the listed `users.role`; any other role gets 403. "RPDU Head" means an RPDU user with `users.is_rpdu_head = true` (steps 7.1 and 7.6 of the RPDU Procedures Manual); other RPDU staff get 403 with `Only the RPDU Head can assign or remove evaluators.` or `Only the RPDU Head can cross-check revisions.` Multipart routes accept PDF or Word files (`.pdf`, `.doc`, `.docx`) up to 15 MB each.
+Technical evaluation pipeline for detailed proposals. Every route requires a Supabase Bearer token and the listed `users.role`; any other role gets 403. Multipart routes accept PDF or Word files (`.pdf`, `.doc`, `.docx`) up to 15 MB each.
 
 | Method | Endpoint | Role | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/pipeline/proposals` | RPDU, ADMIN | Lists detailed proposals with their panel, evaluations, revisions, and status history |
 | `GET` | `/api/pipeline/proposals/:id` | RPDU, ADMIN | One detailed proposal |
 | `GET` | `/api/pipeline/evaluators` | RPDU, ADMIN | Evaluators available for assignment |
-| `GET` | `/api/pipeline/viewer` | RPDU, ADMIN | The caller's pipeline permissions: `{ role, isRpduHead, actsAsHead }` (`actsAsHead` is true for ADMIN and for the RPDU Head) |
-| `POST` | `/api/pipeline/proposals/:id/reviews` | RPDU Head, ADMIN | Assigns an evaluator (`{ evaluatorId }`); at most 3 per proposal |
-| `DELETE` | `/api/pipeline/reviews/:reviewId` | RPDU Head, ADMIN | Removes an evaluator who has not yet submitted |
-| `PUT` | `/api/pipeline/proposals/:id/revisions/:revisionId/check` | RPDU Head, ADMIN | Records or clears the cross-check of a revision against its action sheet (`{ checked, note? }`); locked once the proposal is rejected or forwarded |
+| `POST` | `/api/pipeline/proposals/:id/reviews` | RPDU, ADMIN | Assigns an evaluator (`{ evaluatorId }`); at most 3 per proposal |
+| `DELETE` | `/api/pipeline/reviews/:reviewId` | RPDU, ADMIN | Removes an evaluator who has not yet submitted |
+| `PUT` | `/api/pipeline/proposals/:id/revisions/:revisionId/check` | RPDU, ADMIN | Records or clears the cross-check of a revision against its action sheet (`{ checked, note? }`); locked once the proposal is rejected or forwarded |
 | `POST` | `/api/pipeline/proposals/:id/forward` | RPDU, ADMIN | Forwards an approved proposal to the Research Ethics Office once every gateway item passes (409 with `items` otherwise) |
 | `GET` | `/api/pipeline/my-reviews` | EVALUATOR | The caller's assigned reviews, anonymized (double-blind) |
 | `GET` | `/api/pipeline/my-reviews/:reviewId` | EVALUATOR | One assigned review, anonymized |

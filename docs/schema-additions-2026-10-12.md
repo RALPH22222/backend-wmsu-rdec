@@ -155,3 +155,11 @@ alter table public.users add column is_rpdu_head boolean not null default false;
 ```
 
 **Why.** The RPDU Procedures Manual names the RPDU Head, not RPDU Staff, as the responsible person for step 7.1 (assignment of technical reviewers by area of specialization) and step 7.6 (check of the revised detailed research proposal). The flag is a boolean on `users` rather than a new `user_role` value, so every existing `role = 'RPDU'` check across the codebase keeps working for both Head and Staff. `actsAsRpduHead()` in `src/services/pipelineRules.js` treats ADMIN, and RPDU with `is_rpdu_head = true`, as the Head; `requireRpduHead` guards the assign, remove, and cross-check routes. Set it in the Supabase dashboard or with `update public.users set is_rpdu_head = true where email = '…';`.
+
+## 10. `users_drop_is_rpdu_head` (2026-10-15)
+
+```sql
+alter table public.users drop column is_rpdu_head;
+```
+
+**Why.** RPDU is one office with shared authority, per the manager's ruling on 2026-10-15. The Head-only guards on steps 7.1 and 7.6 were removed, so the flag has no reader. Applied on 2026-10-15 as migration `users_drop_is_rpdu_head`.
