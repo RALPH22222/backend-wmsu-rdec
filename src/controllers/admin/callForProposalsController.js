@@ -70,7 +70,8 @@ const formatCall = (row) => {
     })(),
     creator: row.creator || null,
     createdAt: row.created_at || new Date().toISOString(),
-    updatedAt: row.created_at || new Date().toISOString(),
+    updatedAt: row.updated_at || row.created_at || new Date().toISOString(),
+    lastEditedAt: row.updated_at || null,
   };
 };
 
