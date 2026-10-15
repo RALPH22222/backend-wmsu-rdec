@@ -125,12 +125,16 @@ Technical evaluation pipeline for detailed proposals. Every route requires a Sup
 | `DELETE` | `/api/pipeline/reviews/:reviewId` | RPDU, ADMIN | Removes an evaluator who has not yet submitted |
 | `PUT` | `/api/pipeline/proposals/:id/revisions/:revisionId/check` | RPDU, ADMIN | Records or clears the cross-check of a revision against its action sheet (`{ checked, note? }`); locked once the proposal is rejected or forwarded |
 | `POST` | `/api/pipeline/proposals/:id/forward` | RPDU, ADMIN | Forwards an approved proposal to the Research Ethics Office once every gateway item passes (409 with `items` otherwise) |
+| `PUT` | `/api/pipeline/proposals/:id/action-sheets/:round` | RPDU, ADMIN | Builds or rebuilds the consolidated Proposal Action Sheet (WMSU-RPDU-FR-007.00) for the round (`{ points: { [pointId]: string }, otherComments }`); generates and stores the .docx; only while a revision is requested for that round |
+| `POST` | `/api/pipeline/proposals/:id/clarifications` | RPDU, ADMIN | Replies in the round's clarification thread (`{ round, body }`, up to 2,000 characters); only while a revision is requested for that round |
 | `GET` | `/api/pipeline/my-reviews` | EVALUATOR | The caller's assigned reviews, anonymized (double-blind) |
 | `GET` | `/api/pipeline/my-reviews/:reviewId` | EVALUATOR | One assigned review, anonymized |
-| `POST` | `/api/pipeline/my-reviews/:reviewId/submissions` | EVALUATOR | Submits the evaluation for the current round (multipart: `assessment_file`, `action_sheet_file`) |
+| `POST` | `/api/pipeline/my-reviews/:reviewId/submissions` | EVALUATOR | Submits the evaluation for the current round (multipart: `assessment_file`, `action_sheet_file`); requires an accepted invitation |
+| `POST` | `/api/pipeline/my-reviews/:reviewId/response` | EVALUATOR | Accepts (`{ accept: true, declaration: true }`) or declines (`{ accept: false, reason, note? }`, reason `CONFLICT_OF_INTEREST`, `UNAVAILABLE`, `OUTSIDE_EXPERTISE` or `OTHER`) the invitation; a decline frees the seat and returns `{ declined: true }` |
 | `GET` | `/api/pipeline/my-proposals` | PROPONENT | The caller's detailed proposals plus concepts eligible for a detailed submission and concepts still pending the AIHR / en banc |
 | `POST` | `/api/pipeline/proposals` | PROPONENT | Submits a detailed proposal for a passed concept (multipart: `conceptProposalId`, `detailed_file`) |
 | `POST` | `/api/pipeline/proposals/:id/revisions` | PROPONENT | Uploads a revision while revision is requested (multipart: `revised_file`, `action_sheet_file`, `revision_history_file`, optional `notes`) |
+| `POST` | `/api/pipeline/my-proposals/:id/clarifications` | PROPONENT | Asks RPDU a question in the round's clarification thread (`{ round, body }`, up to 2,000 characters); only while a revision is requested for that round |
 
 Schema changes behind these routes are logged in [`docs/schema-additions-2026-10-12.md`](docs/schema-additions-2026-10-12.md).
 
@@ -142,8 +146,8 @@ Agency In-House Review (AIHR) verdicts and en banc deliberation for concepts tha
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/aihr/concepts` | RPDU, ADMIN | Every PASS-screened concept with its AIHR stage, verdict, en banc decision, and detailed proposal, newest screening first |
 | `PUT` | `/api/aihr/concepts/:id/verdict` | RPDU, ADMIN | Logs or corrects the AIHR verdict (multipart: `verdict` = `PASS` / `CONDITIONALLY_APPROVED` / `FAIL`, optional `score` 0-100, `presentedOn` YYYY-MM-DD, `remarks`, and `scoresheet_file`, required when no result exists yet); may add a top-level `warning` about the 70-point mark |
-| `PUT` | `/api/aihr/concepts/:id/deliberation` | RPDU, ADMIN | Records or changes the en banc decision for a conditionally approved concept (`{ outcome, note?, deliberatedOn? }`, outcome `APPROVED_FOR_IMPLEMENTATION` / `NOT_APPROVED`) |
-| `DELETE` | `/api/aihr/concepts/:id/deliberation` | RPDU, ADMIN | Withdraws the en banc decision while no detailed proposal has been submitted |
+| `PUT` | `/api/aihr/concepts/:id/deliberation` | RPDU, ADMIN | Records or changes the en banc decision for a conditionally approved concept (`{ outcome, note?, deliberatedOn? }`, outcome `APPROVED_FOR_IMPLEMENTATION` / `NOT_APPROVED`). `APPROVED_FOR_IMPLEMENTATION` issues (or replaces) the `EN_BANC_NOTICE` letter to the proponent and emails it when SMTP is configured, with the portal link built on `FRONTEND_URL`; `NOT_APPROVED` retracts the portal copy; the top-level `warning` reports email delivery or that an emailed notice was recalled |
+| `DELETE` | `/api/aihr/concepts/:id/deliberation` | RPDU, ADMIN | Withdraws the en banc decision while no detailed proposal has been submitted; retracts the `EN_BANC_NOTICE` portal copy first, and `warning` notes when that notice had already been emailed |
 
 ---
 

@@ -6,6 +6,7 @@ const CODES = Object.freeze({
   certificate: 'WMSU-RPDU-CERT-001.00',
   contract: 'WMSU-RPDU-CA-001.01',
   contractAlt: 'WMSU-RPDU-PSC-001.00',
+  enBanc: 'EN_BANC_NOTICE',
 });
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -100,6 +101,8 @@ const renderLetter = (params) => {
   if (templateCode === CODES.certificate || templateCode === CODES.contract || templateCode === CODES.contractAlt) {
     return renderClearanceContract(params);
   }
+
+  if (templateCode === CODES.enBanc) return require('./enBancNoticeTemplate').renderEnBancNotice(params);
 
   return renderOfficialLetter(params);
 };

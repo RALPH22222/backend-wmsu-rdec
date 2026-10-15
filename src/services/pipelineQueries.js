@@ -1,5 +1,6 @@
 const rules = require('./pipelineRules');
 const aihrRules = require('./aihrRules');
+const { CODES } = require('./letterTemplates');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -7,17 +8,24 @@ const many = (value) => (Array.isArray(value) ? value : value ? [value] : []);
 
 const fullName = (person) => person ? [person.first_name, person.middle_name, person.last_name, person.suffix].filter(Boolean).join(' ') : '';
 const departmentOf = (person) => one(person?.departments)?.name || person?.college_department || '';
+const EN_BANC_NOTICE_CODE = CODES.enBanc || 'EN_BANC_NOTICE';
 
 const GRAPH_SELECT = `
   id, concept_proposal_id, proponent_id, detailed_file_url, submitted_at, updated_at, status, current_round,
-  concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, screening:preliminary_screenings(decision), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), letters:official_letters(template_code, reviewIds:template_variables->reviewIds)),
+  concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, screening:preliminary_screenings(decision), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), letters:official_letters(id, template_code, reviewIds:template_variables->reviewIds)),
   proponent:users!detailed_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
-  reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, created_at, updated_at,
+  reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, accepted_at, created_at, updated_at,
     evaluator:users!technical_reviews_evaluator_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
     submissions:technical_review_submissions(id, round, checklist, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at)),
   revisions:proposal_revisions(id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, proponent_notes, submitted_at, checked_by, checked_at, check_note,
     checker:users!proposal_revisions_checked_by_fkey(first_name, middle_name, last_name, suffix)),
   clearance:technical_clearances(id, issued_at),
+  declines:technical_review_declines(id, evaluator_id, reason, note, declined_at,
+    evaluator:users!technical_review_declines_evaluator_id_fkey(first_name, middle_name, last_name, suffix)),
+  action_sheets:proposal_action_sheets(id, round, points, other_comments, file_url, prepared_at, updated_at,
+    preparer:users!proposal_action_sheets_prepared_by_fkey(first_name, middle_name, last_name, suffix)),
+  clarifications:revision_clarifications(id, round, author_id, body, created_at,
+    author:users!revision_clarifications_author_id_fkey(first_name, middle_name, last_name, suffix)),
   history:detailed_proposal_status_history(id, status, round, note, changed_by, changed_at,
     actor:users!detailed_proposal_status_history_changed_by_fkey(role, first_name, middle_name, last_name, suffix))
 `;
@@ -53,10 +61,14 @@ const listEvaluators = async (db) => {
 const listMyReviewIds = async (db, userId) =>
   (await run(db.from('technical_reviews').select('id, detailed_proposal_id').eq('evaluator_id', userId), 'your reviews')) || [];
 
-const MY_CONCEPTS_SELECT = 'id, title, screening:preliminary_screenings!inner(decision, reviewed_at), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url)';
+const MY_CONCEPTS_SELECT = 'id, title, screening:preliminary_screenings!inner(decision, reviewed_at), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url), letters:official_letters(id, template_code, recipient_id)';
+
+/** The en banc notice letter addressed to the proponent (any recipient when `proponentId` is not given), or null. */
+const noticeLetterIdFor = (concept, proponentId) => many(concept.letters)
+  .find((letter) => letter.template_code === EN_BANC_NOTICE_CODE && (!proponentId || letter.recipient_id === proponentId))?.id || null;
 
 /** Splits PASS-screened concepts into those that may submit a detailed proposal now and those still waiting on the AIHR / en banc. */
-const splitConcepts = (concepts) => {
+const splitConcepts = (concepts, proponentId = null) => {
   const eligibleConcepts = [];
   const pendingConcepts = [];
   for (const concept of concepts) {
@@ -67,14 +79,14 @@ const splitConcepts = (concepts) => {
     };
     const stage = aihrRules.stageFor(facts);
     const summary = { id: concept.id, title: concept.title, screenedAt: one(concept.screening)?.reviewed_at || null };
-    if (!facts.detailedSubmitted && aihrRules.isClearedForDetailedSubmission(facts)) eligibleConcepts.push(summary);
+    if (!facts.detailedSubmitted && aihrRules.isClearedForDetailedSubmission(facts)) eligibleConcepts.push({ ...summary, noticeLetterId: noticeLetterIdFor(concept, proponentId) });
     else if (stage && stage !== aihrRules.STAGES.CLEARED) pendingConcepts.push({ ...summary, stage });
   }
   return { eligibleConcepts, pendingConcepts };
 };
 
 const listMyConcepts = async (db, userId) => splitConcepts((await run(db.from('concept_proposals').select(MY_CONCEPTS_SELECT)
-  .eq('proponent_id', userId).eq('screening.decision', 'PASS').order('submitted_at', { ascending: false }), 'your concept proposals')) || []);
+  .eq('proponent_id', userId).eq('screening.decision', 'PASS').order('submitted_at', { ascending: false }), 'your concept proposals')) || [], userId);
 
 // ---- formatters -----------------------------------------------------------
 
@@ -98,6 +110,26 @@ const revisionsOf = (row, withName = false) => many(row.revisions).slice().sort(
 }));
 
 const invitationIssuedFor = (row, reviewId) => many(one(row.concept)?.letters).some((letter) => letter.template_code === rules.INVITATION_TEMPLATE_CODE && Array.isArray(letter.reviewIds) && letter.reviewIds.includes(reviewId));
+
+const invitationLetterIdFor = (row, reviewId) => many(one(row.concept)?.letters)
+  .find((letter) => letter.template_code === rules.INVITATION_TEMPLATE_CODE && Array.isArray(letter.reviewIds) && letter.reviewIds.includes(reviewId))?.id || null;
+
+// Declines and the editor of an action sheet are RPDU-only; the proponent gets the generated file; evaluators get neither.
+const declinesOf = (row) => many(row.declines).slice().sort((a, b) => Date.parse(a.declined_at) - Date.parse(b.declined_at))
+  .map((d) => ({ id: d.id, evaluatorId: d.evaluator_id, evaluatorName: fullName(one(d.evaluator)) || 'Evaluator', reason: d.reason, note: d.note || '', declinedAt: d.declined_at }));
+
+const actionSheetsOf = (row, withEditor) => many(row.action_sheets).slice().sort((a, b) => a.round - b.round).map((s) => (withEditor
+  ? { round: s.round, points: s.points || {}, otherComments: s.other_comments || '', fileUrl: s.file_url, preparedBy: fullName(one(s.preparer)) || 'RPDU', preparedAt: s.prepared_at, updatedAt: s.updated_at }
+  : { round: s.round, fileUrl: s.file_url, preparedAt: s.updated_at || s.prepared_at }));
+
+// A proposal has exactly one proponent, so the author's role is stable even if the users row changes; the embed is used only for the name.
+const clarificationRole = (row, c) => (c.author_id === row.proponent_id ? 'PROPONENT' : 'RPDU');
+
+const clarificationsOf = (row, withName) => many(row.clarifications).slice()
+  .sort((a, b) => (Date.parse(a.created_at) - Date.parse(b.created_at)) || String(a.id).localeCompare(String(b.id)))
+  .map((c) => ({ id: c.id, round: c.round, authorRole: clarificationRole(row, c), ...(withName ? { authorName: fullName(one(c.author)) || 'RPDU' } : {}), body: c.body, createdAt: c.created_at }));
+
+const openRoundFacts = (row) => ({ status: row.status, round: row.current_round, currentRound: row.current_round });
 
 const historyOf = (row) => many(row.history).slice().sort((a, b) => Date.parse(a.changed_at) - Date.parse(b.changed_at));
 
@@ -126,11 +158,18 @@ const toRpduProposal = (row) => {
     return {
       id: review.id, evaluatorId: review.evaluator_id, evaluatorName: fullName(one(review.evaluator)) || 'Evaluator', department: departmentOf(one(review.evaluator)),
       blindLabel: review.blindLabel, status: review.status, assessmentFileUrl: review.assessment_file_url, actionSheetUrl: review.action_sheet_url,
-      assignedAt: review.created_at, canRemove: rules.canUnassign({ proposalStatus: row.status, submissionCount: submissions.length, invitationIssued: invitationIssuedFor(row, review.id) }).ok, submissions,
+      assignedAt: review.created_at, acceptedAt: review.accepted_at || null, canRemove: rules.canUnassign({ proposalStatus: row.status, submissionCount: submissions.length, invitationIssued: invitationIssuedFor(row, review.id) }).ok, submissions,
     };
   });
   const revisions = revisionsOf(row, true);
   const clearance = one(row.clearance);
+  const canBuildActionSheet = rules.canBuildActionSheet(openRoundFacts(row)).ok;
+  const actionSheetSeed = canBuildActionSheet ? {
+    round: row.current_round,
+    ...rules.buildActionSheetSeed(panel.flatMap((seat) => seat.submissions.filter((s) => s.round === row.current_round)
+      .map((s) => ({ blindLabel: seat.blindLabel, checklist: s.checklist, remarks: s.remarks })))),
+  } : null;
+  const clarifications = clarificationsOf(row, true);
   return {
     ...base(row),
     conceptProposalId: row.concept_proposal_id, updatedAt: row.updated_at,
@@ -140,6 +179,13 @@ const toRpduProposal = (row) => {
     clearance: clearance ? { issuedAt: clearance.issued_at } : null,
     gateway: rules.canForwardToReo({ status: row.status, currentRound: row.current_round, reviews: panel, revisions: revisions.map((r) => ({ checkedAt: r.check?.checkedAt || null })), hasClearance: Boolean(clearance) }),
     history: historyOf(row).map((h) => ({ status: h.status, round: h.round, note: h.note || '', changedAt: h.changed_at, changedBy: fullName(one(h.actor)) || 'System' })),
+    declines: declinesOf(row),
+    actionSheets: actionSheetsOf(row, true),
+    actionSheetSeed,
+    canBuildActionSheet,
+    clarifications,
+    canClarify: rules.canPostClarification(openRoundFacts(row)).ok,
+    awaitingReply: rules.countAwaitingReply(clarifications, row.current_round),
   };
 };
 
@@ -151,7 +197,12 @@ const toBlindReview = (row, reviewId) => {
   return {
     id: review.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || 'Untitled proposal', blindLabel: review.blindLabel,
     proposalStatus: row.status, currentRound: row.current_round,
-    canSubmit: rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound }).ok,
+    canSubmit: rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound, accepted: Boolean(review.accepted_at) }).ok,
+    invitation: {
+      acceptedAt: review.accepted_at || null,
+      canRespond: rules.canRespondToInvitation({ proposalStatus: row.status, acceptedAt: review.accepted_at, submissionCount: submissions.length }).ok,
+      letterId: invitationLetterIdFor(row, reviewId),
+    },
     manuscriptUrl: manuscriptUrlOf(row), revisions: revisionsOf(row), submissions,
     history: historyOf(row).map((h) => ({ status: h.status, round: h.round, changedAt: h.changed_at })),
   };
@@ -181,10 +232,13 @@ const toProponentProposal = (row) => {
       }))),
     })),
     history: historyOf(row).map((h) => ({ status: h.status, round: h.round, note: h.note || '', changedAt: h.changed_at, actorRole: actorRoleFor(h, row.proponent_id) })),
+    actionSheets: actionSheetsOf(row, false),
+    clarifications: clarificationsOf(row, false),
+    canClarify: rules.canPostClarification(openRoundFacts(row)).ok,
   };
 };
 
 module.exports = {
   GRAPH_SELECT, fullName, technicalReviewReady, loadProposalGraph, listProposalGraphs, listEvaluators, listMyReviewIds, splitConcepts, listMyConcepts,
-  sortedReviews, invitationIssuedFor, toRpduProposal, toBlindReview, toProponentProposal,
+  sortedReviews, invitationIssuedFor, invitationLetterIdFor, toRpduProposal, toBlindReview, toProponentProposal,
 };

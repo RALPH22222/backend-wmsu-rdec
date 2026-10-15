@@ -1,7 +1,9 @@
 const rules = require('./aihrRules');
 const queries = require('./aihrQueries');
 const { storeConceptFile } = require('./pipelineStorage');
+const { dispatchEnBancNotice, retractEnBancNotice } = require('./enBancNotice');
 
+const RECALL_WARNING = 'The earlier approval email cannot be recalled; the portal copy was removed.';
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
 const dateOrNull = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
@@ -37,12 +39,22 @@ const recordDecision = async (db, { conceptId, actorId, body }) => {
   if (!gate.ok) throw fail(409, gate.reason);
   const input = rules.validateDeliberationInput({ outcome: body?.outcome, note: body?.note, deliberatedOn: body?.deliberatedOn });
   if (!input.ok) throw fail(400, input.errors[0], { errors: input.errors });
+  const note = typeof body?.note === 'string' ? body.note.trim() : '';
+  const deliberatedOn = dateOrNull(body?.deliberatedOn);
   const { error } = await db.from('en_banc_decisions').upsert({
-    concept_proposal_id: row.id, outcome: body.outcome, note: typeof body?.note === 'string' ? body.note.trim() : '',
-    deliberated_on: dateOrNull(body?.deliberatedOn), decided_by: actorId, decided_at: new Date().toISOString(),
+    concept_proposal_id: row.id, outcome: body.outcome, note,
+    deliberated_on: deliberatedOn, decided_by: actorId, decided_at: new Date().toISOString(),
   }, { onConflict: 'concept_proposal_id' });
   if (error) throw fail(error.code === '23505' ? 409 : 503, `Unable to save the en banc decision: ${error.message}`);
-  return queries.toAihrConcept(await mustLoad(db, row.id));
+  // Flow 5.1: an approval issues (or replaces) the notice; any other outcome removes it.
+  let warning = null;
+  if (body.outcome === 'APPROVED_FOR_IMPLEMENTATION') {
+    const concept = { id: row.id, title: row.title, proponent_id: row.proponent_id || one(row.proponent)?.id || null };
+    ({ warning } = await dispatchEnBancNotice(db, { concept, decision: { deliberated_on: deliberatedOn, note }, actorId }));
+  } else if ((await retractEnBancNotice(db, row.id)).emailWasSent) {
+    warning = RECALL_WARNING;
+  }
+  return { concept: queries.toAihrConcept(await mustLoad(db, row.id)), warning: warning || null };
 };
 
 const withdrawDecision = async (db, { conceptId }) => {
@@ -50,9 +62,11 @@ const withdrawDecision = async (db, { conceptId }) => {
   if (!one(row.en_banc)) throw fail(404, 'No en banc decision to withdraw.');
   const gate = rules.canDeliberate(queries.factsOf(row));
   if (!gate.ok) throw fail(409, gate.reason);
+  // Retract first: if it fails the decision is still there, so the withdraw can be retried (or the approval re-saved).
+  const { emailWasSent } = await retractEnBancNotice(db, row.id);
   const { error } = await db.from('en_banc_decisions').delete().eq('concept_proposal_id', row.id);
   if (error) throw fail(503, `Unable to withdraw the en banc decision: ${error.message}`);
-  return queries.toAihrConcept(await mustLoad(db, row.id));
+  return { concept: queries.toAihrConcept(await mustLoad(db, row.id)), warning: emailWasSent ? RECALL_WARNING : null };
 };
 
 module.exports = { logVerdict, recordDecision, withdrawDecision };

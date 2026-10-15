@@ -14,7 +14,9 @@ const myReviews = async (db, userId) => {
   const rows = await queries.listProposalGraphs(db, { ids: [...new Set(mine.map((item) => item.detailed_proposal_id))] });
   const byProposal = new Map(rows.map((row) => [row.id, row]));
   return mine.map((item) => queries.toBlindReview(byProposal.get(item.detailed_proposal_id), item.id)).filter(Boolean)
-    .sort((a, b) => Number(b.canSubmit) - Number(a.canSubmit) || a.title.localeCompare(b.title));
+    // Invitations awaiting a response first, then reviews open for evaluation, then by title.
+    .sort((a, b) => Number(Boolean(b.invitation?.canRespond)) - Number(Boolean(a.invitation?.canRespond))
+      || Number(b.canSubmit) - Number(a.canSubmit) || a.title.localeCompare(b.title));
 };
 
 router.use('/my-reviews', requireAuth, requireRole('EVALUATOR'));
@@ -37,6 +39,14 @@ router.post('/my-reviews/:reviewId/submissions', uploadReviewSubmission, async (
     if (!uuid.test(req.params.reviewId)) return res.status(400).json({ success: false, message: 'Invalid review ID.' });
     const result = await actions.submitReview(req.db, { reviewId: req.params.reviewId, userId: req.user.id, body: req.body || {}, files: req.files || {} });
     res.status(201).json({ success: true, data: result.review, roundOutcome: result.roundOutcome });
+  } catch (error) { next(error); }
+});
+
+router.post('/my-reviews/:reviewId/response', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.reviewId)) return res.status(400).json({ success: false, message: 'Invalid review ID.' });
+    const result = await actions.respondToInvitation(req.db, { reviewId: req.params.reviewId, userId: req.user.id, body: req.body || {} });
+    res.json({ success: true, data: result.accepted ? result.review : { declined: true } });
   } catch (error) { next(error); }
 });
 

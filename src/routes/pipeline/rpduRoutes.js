@@ -3,6 +3,7 @@ const { requireAuth } = require('../../middlewares/auth/requireAuth');
 const { requireRole } = require('../../middlewares/auth/requireRole');
 const queries = require('../../services/pipelineQueries');
 const actions = require('../../services/pipelineActions');
+const { parseRound } = require('../../services/pipelineRules');
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -67,6 +68,26 @@ router.post('/proposals/:id/forward', async (req, res, next) => {
     if (error.items) return res.status(409).json({ success: false, message: error.message, items: error.items });
     next(error);
   }
+});
+
+router.put('/proposals/:id/action-sheets/:round', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    const round = parseRound(req.params.round);
+    if (!round) return badId(res, 'round');
+    const proposal = await actions.buildActionSheet(req.db, { proposalId: req.params.id, round, actorId: req.user.id, body: { points: req.body?.points, otherComments: req.body?.otherComments } });
+    res.json({ success: true, data: proposal });
+  } catch (error) { next(error); }
+});
+
+router.post('/proposals/:id/clarifications', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    const round = parseRound(req.body?.round);
+    if (!round) return badId(res, 'round');
+    const proposal = await actions.postClarification(req.db, { proposalId: req.params.id, round, userId: req.user.id, role: 'RPDU', body: req.body?.body });
+    res.status(201).json({ success: true, data: proposal });
+  } catch (error) { next(error); }
 });
 
 module.exports = router;

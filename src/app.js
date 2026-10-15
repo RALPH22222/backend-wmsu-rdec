@@ -24,6 +24,9 @@ app.use((req, res, next) => {
 // A 15 MB memo expands to roughly 20 MB when encoded as a data URL in JSON.
 app.post('/api/calls', express.json({ limit: '22mb' }));
 app.put('/api/calls/:id', express.json({ limit: '22mb' }));
+// A full Proposal Action Sheet (19 comments up to 7,000 chars + other comments) exceeds the 100 kB default.
+// It must be registered here: the global parser below would answer 413 before a router-level parser ran.
+app.put('/api/pipeline/proposals/:id/action-sheets/:round', express.json({ limit: '1mb' }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 

@@ -119,8 +119,8 @@ test('validateSubmission lists every problem in spec order', () => {
 });
 
 test('canSubmitReview and canUploadRevision gate on status', () => {
-  assert.deepEqual(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false }), { ok: true });
-  assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: true }).reason, 'You have already submitted an evaluation for this round');
+  assert.deepEqual(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: true }), { ok: true });
+  assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: true, accepted: true }).reason, 'You have already submitted an evaluation for this round');
   assert.equal(rules.canSubmitReview({ proposalStatus: 'REVISION_REQUESTED', hasSubmissionThisRound: false }).reason, 'Evaluation is closed for this round');
   assert.deepEqual(rules.canUploadRevision('REVISION_REQUESTED'), { ok: true });
   assert.equal(rules.canUploadRevision('UNDER_REVIEW').reason, 'A revision can only be uploaded while one is requested');
@@ -207,4 +207,79 @@ test('canForwardToReo evaluates the five gateway items', () => {
 
   const twoSeats = rules.canForwardToReo({ status: 'APPROVED', currentRound: 1, reviews: [seat('APPROVAL'), seat('APPROVAL')].map((s) => ({ ...s, submissions: [{ round: 1, recommendation: 'APPROVAL' }] })), revisions: [], hasClearance: true });
   assert.equal(twoSeats.items[1].ok, false, 'a panel of two never passes');
+});
+
+// ---- Flow 7.1 invitation response, 7.3 Action Sheet, 7.4–7.5 clarifications ----
+
+test('canRespondToInvitation', () => {
+  assert.equal(rules.canRespondToInvitation({ proposalStatus: 'UNDER_REVIEW', acceptedAt: null, submissionCount: 0 }).ok, true);
+  assert.equal(rules.canRespondToInvitation({ proposalStatus: 'PENDING_ASSIGNMENT', acceptedAt: null, submissionCount: 0 }).ok, true);
+  assert.equal(rules.canRespondToInvitation({ proposalStatus: 'UNDER_REVIEW', acceptedAt: '2026-10-15T00:00:00Z', submissionCount: 0 }).ok, false);
+  assert.equal(rules.canRespondToInvitation({ proposalStatus: 'UNDER_REVIEW', acceptedAt: null, submissionCount: 1 }).ok, false);
+  assert.equal(rules.canRespondToInvitation({ proposalStatus: 'APPROVED', acceptedAt: null, submissionCount: 0 }).ok, false);
+});
+test('canSubmitReview requires acceptance', () => {
+  assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: false }).ok, false);
+  assert.match(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: false }).reason, /accept/i);
+  assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: true }).ok, true);
+});
+test('canAssignEvaluator refuses an evaluator who declined', () => {
+  const base = { proposal: { status: 'PENDING_ASSIGNMENT', proponentId: 'p', proponentDepartmentId: 1, manuscriptSubmitted: true }, reviews: [], candidate: { id: 'e', role: 'EVALUATOR', departmentId: 2 } };
+  assert.equal(rules.canAssignEvaluator({ ...base, declinedEvaluatorIds: ['e'] }).ok, false);
+  assert.equal(rules.canAssignEvaluator({ ...base, declinedEvaluatorIds: ['x'] }).ok, true);
+  assert.equal(rules.canAssignEvaluator(base).ok, true); // param optional
+});
+test('canBuildActionSheet / canPostClarification only on the open revision round', () => {
+  for (const fn of [rules.canBuildActionSheet, rules.canPostClarification]) {
+    assert.equal(fn({ status: 'REVISION_REQUESTED', round: 2, currentRound: 2 }).ok, true);
+    assert.equal(fn({ status: 'REVISION_REQUESTED', round: 1, currentRound: 2 }).ok, false);
+    assert.equal(fn({ status: 'UNDER_REVIEW', round: 2, currentRound: 2 }).ok, false);
+    assert.equal(fn({ status: 'APPROVED', round: 1, currentRound: 1 }).ok, false);
+  }
+});
+test('buildActionSheetSeed consolidates per point with blind labels', () => {
+  const seed = rules.buildActionSheetSeed([
+    { blindLabel: 'Evaluator A', remarks: 'Solid.', checklist: { objectives: { present: 'YES', pageRef: 'p. 2', comment: 'Tighten objective 3' }, duration: { present: 'NA', pageRef: '', comment: '' } } },
+    { blindLabel: 'Evaluator B', remarks: 'Needs work.', checklist: { objectives: { present: 'YES', pageRef: 'p. 2', comment: '' } } },
+    { blindLabel: 'Evaluator C', remarks: 'Fine.', checklist: {} },
+  ]);
+  assert.equal(seed.points.objectives, 'Evaluator A (p. 2): Tighten objective 3');
+  assert.equal(seed.points.duration, 'Evaluator A: marked N/A');
+  assert.equal(seed.points.availability, '');
+  assert.equal(Object.keys(seed.points).length, rules.ASSESSMENT_POINTS.length);
+  assert.equal(seed.otherComments, 'Evaluator A: Solid.\n\nEvaluator B: Needs work.\n\nEvaluator C: Fine.');
+});
+test('buildActionSheetSeed tolerates empty and malformed checklists', () => {
+  const seed = rules.buildActionSheetSeed([{ blindLabel: 'Evaluator A', remarks: '', checklist: {} }, { blindLabel: 'Evaluator B', remarks: 'x', checklist: null }]);
+  assert.ok(Object.values(seed.points).every((v) => v === ''));
+});
+test('validateActionSheetInput', () => {
+  assert.equal(rules.validateActionSheetInput({ points: {}, otherComments: '' }).ok, false);
+  assert.equal(rules.validateActionSheetInput({ points: { objectives: ' ok ' , bogus: 'x' }, otherComments: '' }).ok, true);
+  assert.deepEqual(rules.validateActionSheetInput({ points: { objectives: ' ok ', bogus: 'x' }, otherComments: '' }).value.points.objectives, 'ok');
+  assert.equal('bogus' in rules.validateActionSheetInput({ points: { objectives: 'ok', bogus: 'x' }, otherComments: '' }).value.points, false);
+  assert.equal(rules.validateActionSheetInput({ points: { objectives: 'x'.repeat(7000) }, otherComments: '' }).ok, true);
+  assert.equal(rules.validateActionSheetInput({ points: { objectives: 'x'.repeat(7001) }, otherComments: '' }).ok, false);
+  assert.equal(rules.validateActionSheetInput({ points: {}, otherComments: 'x'.repeat(5001) }).ok, false);
+});
+test('validateDeclineInput and validateClarificationBody', () => {
+  assert.equal(rules.validateDeclineInput({ reason: 'CONFLICT_OF_INTEREST', note: '' }).ok, true);
+  assert.equal(rules.validateDeclineInput({ reason: 'NOPE', note: '' }).ok, false);
+  assert.equal(rules.validateDeclineInput({ reason: 'OTHER', note: 'x'.repeat(2001) }).ok, false);
+  assert.equal(rules.validateClarificationBody('   ').ok, false);
+  assert.equal(rules.validateClarificationBody('x'.repeat(2001)).ok, false);
+  assert.equal(rules.validateClarificationBody(' hi ').value, 'hi');
+});
+test('countAwaitingReply', () => {
+  const m = (round, authorRole, t) => ({ round, authorRole, createdAt: t });
+  assert.equal(rules.countAwaitingReply([m(2, 'PROPONENT', '2026-01-01T00:00:00Z'), m(2, 'RPDU', '2026-01-02T00:00:00Z'), m(2, 'PROPONENT', '2026-01-03T00:00:00Z'), m(1, 'PROPONENT', '2026-01-04T00:00:00Z')], 2), 1);
+  assert.equal(rules.countAwaitingReply([], 1), 0);
+  assert.equal(rules.countAwaitingReply([m(1, 'PROPONENT', '2026-01-01T00:00:00Z'), m(1, 'PROPONENT', '2026-01-02T00:00:00Z')], 1), 2);
+});
+
+test('parseRound accepts positive integers up to six digits and rejects everything else', () => {
+  assert.equal(rules.parseRound('1'), 1);
+  assert.equal(rules.parseRound(2), 2);
+  assert.equal(rules.parseRound('999999'), 999999);
+  for (const bad of [undefined, null, '', '0', '-1', '1.5', 'abc', '01', '1000000', ' 1']) assert.equal(rules.parseRound(bad), null, String(bad));
 });

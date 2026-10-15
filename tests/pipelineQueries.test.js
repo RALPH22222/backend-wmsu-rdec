@@ -9,12 +9,12 @@ const row = () => ({
   id: 'cf1090fd-2e6d-463d-97e7-0e2821f3ea67', concept_proposal_id: 'c-1', proponent_id: 'Ana-id',
   detailed_file_url: 'https://x/manuscript.pdf', submitted_at: '2026-10-08T13:23:33Z', updated_at: '2026-10-09T00:00:00Z',
   status: 'UNDER_REVIEW', current_round: 2,
-  concept: { id: 'c-1', title: 'Smart Flood Monitoring', letters: [{ template_code: 'WMSU-RPDU-LET-003.00', reviewIds: ['r-b'] }] },
+  concept: { id: 'c-1', title: 'Smart Flood Monitoring', letters: [{ id: 'let-1', template_code: 'WMSU-RPDU-LET-003.00', reviewIds: ['r-b'] }] },
   proponent: person('Ana', 'Cruz', 'CCS'),
   reviews: [
-    { id: 'r-b', evaluator_id: 'Ben-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, created_at: '2026-10-09T00:00:02Z', updated_at: '2026-10-09T00:00:02Z', evaluator: person('Ben', 'Lim', 'CAS'), submissions: [submission(1, 'MAJOR_MODIFICATIONS')] },
-    { id: 'r-a', evaluator_id: 'Amy-id', status: 'APPROVED', assessment_file_url: 'https://x/a.pdf', action_sheet_url: 'https://x/as.pdf', created_at: '2026-10-09T00:00:01Z', updated_at: '2026-10-10T00:00:00Z', evaluator: person('Amy', 'Tan', 'CCS'), submissions: [submission(1, 'APPROVAL'), submission(2, 'APPROVAL', null)] },
-    { id: 'r-c', evaluator_id: 'Cid-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, created_at: '2026-10-09T00:00:03Z', updated_at: '2026-10-09T00:00:03Z', evaluator: person('Cid', 'Reyes', 'CAS'), submissions: [submission(1, 'MAJOR_MODIFICATIONS')] },
+    { id: 'r-b', evaluator_id: 'Ben-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, accepted_at: '2026-10-09T00:00:02Z', created_at: '2026-10-09T00:00:02Z', updated_at: '2026-10-09T00:00:02Z', evaluator: person('Ben', 'Lim', 'CAS'), submissions: [submission(1, 'MAJOR_MODIFICATIONS')] },
+    { id: 'r-a', evaluator_id: 'Amy-id', status: 'APPROVED', assessment_file_url: 'https://x/a.pdf', action_sheet_url: 'https://x/as.pdf', accepted_at: '2026-10-09T00:00:01Z', created_at: '2026-10-09T00:00:01Z', updated_at: '2026-10-10T00:00:00Z', evaluator: person('Amy', 'Tan', 'CCS'), submissions: [submission(1, 'APPROVAL'), submission(2, 'APPROVAL', null)] },
+    { id: 'r-c', evaluator_id: 'Cid-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, accepted_at: '2026-10-09T00:00:03Z', created_at: '2026-10-09T00:00:03Z', updated_at: '2026-10-09T00:00:03Z', evaluator: person('Cid', 'Reyes', 'CAS'), submissions: [submission(1, 'MAJOR_MODIFICATIONS')] },
   ],
   revisions: [{ id: 'v-1', revision_number: 1, revised_file_url: 'https://x/rev1.pdf', revision_history_file_url: 'https://x/hist1.pdf', proponent_notes: 'Addressed sampling.', submitted_at: '2026-10-09T12:00:00Z',
     action_sheet_file_url: 'https://x/sheet1.pdf', checked_by: 'Rp-id', checked_at: '2026-10-10T08:00:00Z', check_note: 'All points answered.',
@@ -160,4 +160,93 @@ test('splitConcepts separates cleared concepts from pending ones by AIHR stage',
   assert.deepEqual(eligibleConcepts.map((c) => c.id), ['a', 'b', 'c', 'd'], 'screening PASS unlocks upload before AIHR; placeholder counts as none');
   assert.deepEqual(pendingConcepts.map((c) => [c.id, c.stage]), [['f', 'AIHR_FAILED']]);
   assert.equal(eligibleConcepts[0].screenedAt, '2026-10-01T00:00:00Z');
+  assert.equal(eligibleConcepts[0].noticeLetterId, null);
+});
+
+test('splitConcepts links the en banc notice addressed to the proponent', () => {
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  const letters = [
+    { id: 'n-other', template_code: 'EN_BANC_NOTICE', recipient_id: 'someone-else' },
+    { id: 'inv', template_code: 'WMSU-RPDU-LET-001.01', recipient_id: 'me' },
+    { id: 'n-mine', template_code: 'EN_BANC_NOTICE', recipient_id: 'me' },
+  ];
+  const concept = { id: 'c', title: 'Concept c', screening: { decision: 'PASS', reviewed_at: null }, aihr: { verdict: 'CONDITIONALLY_APPROVED' }, en_banc: { outcome: 'APPROVED_FOR_IMPLEMENTATION' }, detail: null, letters };
+  assert.equal(splitConcepts([concept], 'me').eligibleConcepts[0].noticeLetterId, 'n-mine');
+  assert.equal(splitConcepts([{ ...concept, letters: [letters[0]] }], 'me').eligibleConcepts[0].noticeLetterId, null);
+});
+
+// ---- Flow 7.1 invitation response, 7.3 Action Sheet, 7.4–7.5 clarifications ----
+
+const flowRow = () => {
+  const base = { ...row(), status: 'REVISION_REQUESTED', current_round: 2 };
+  base.reviews = base.reviews.map((review) => ({ ...review, submissions: [...review.submissions.filter((s) => s.round === 1), submission(2, 'MINOR_MODIFICATIONS', { objectives: { present: 'YES', pageRef: 'p. 4', comment: `Fix from ${review.id}` } })] }));
+  base.declines = [{ id: 'd-1', evaluator_id: 'Dan-id', reason: 'CONFLICT_OF_INTEREST', note: 'Co-author', declined_at: '2026-10-09T00:00:00Z', evaluator: { first_name: 'Dan', middle_name: null, last_name: 'Uy', suffix: null } }];
+  base.action_sheets = [{ id: 'as-1', round: 1, points: { objectives: 'Evaluator A (p. 2): Clear.' }, other_comments: 'Overall fine.', file_url: 'https://x/as-round-1.docx', prepared_at: '2026-10-09T06:00:00Z', updated_at: '2026-10-09T07:00:00Z', preparer: { first_name: 'Rhea', middle_name: null, last_name: 'Po', suffix: null } }];
+  base.clarifications = [
+    { id: 'm-2', round: 2, author_id: 'Rp-id', body: 'Use the FR-009.01 template.', created_at: '2026-10-11T00:00:00Z', author: { role: 'RPDU', first_name: 'Rhea', middle_name: null, last_name: 'Po', suffix: null } },
+    { id: 'm-1', round: 2, author_id: 'Ana-id', body: 'Which template for the history?', created_at: '2026-10-10T00:00:00Z', author: { role: 'PROPONENT', first_name: 'Ana', middle_name: null, last_name: 'Cruz', suffix: null } },
+    { id: 'm-3', round: 2, author_id: 'Ana-id', body: 'Thanks, and the budget?', created_at: '2026-10-12T00:00:00Z', author: { role: 'PROPONENT', first_name: 'Ana', middle_name: null, last_name: 'Cruz', suffix: null } },
+  ];
+  return base;
+};
+
+test('toRpduProposal exposes declines, action sheets, the seed and the clarification thread with names', () => {
+  const out = toRpduProposal(flowRow());
+  assert.equal(out.panel[0].acceptedAt, '2026-10-09T00:00:01Z');
+  assert.deepEqual(out.declines, [{ id: 'd-1', evaluatorId: 'Dan-id', evaluatorName: 'Dan Uy', reason: 'CONFLICT_OF_INTEREST', note: 'Co-author', declinedAt: '2026-10-09T00:00:00Z' }]);
+  assert.deepEqual(out.actionSheets, [{ round: 1, points: { objectives: 'Evaluator A (p. 2): Clear.' }, otherComments: 'Overall fine.', fileUrl: 'https://x/as-round-1.docx', preparedBy: 'Rhea Po', preparedAt: '2026-10-09T06:00:00Z', updatedAt: '2026-10-09T07:00:00Z' }]);
+  assert.equal(out.canBuildActionSheet, true);
+  assert.equal(out.actionSheetSeed.round, 2);
+  assert.equal(out.actionSheetSeed.points.objectives, 'Evaluator A (p. 4): Fix from r-a\n\nEvaluator B (p. 4): Fix from r-b\n\nEvaluator C (p. 4): Fix from r-c');
+  assert.match(out.actionSheetSeed.otherComments, /^Evaluator A: Solid work/);
+  assert.deepEqual(out.clarifications.map((c) => [c.id, c.authorRole, c.authorName]), [['m-1', 'PROPONENT', 'Ana Cruz'], ['m-2', 'RPDU', 'Rhea Po'], ['m-3', 'PROPONENT', 'Ana Cruz']]);
+  assert.equal(out.canClarify, true);
+  assert.equal(out.awaitingReply, 1);
+});
+
+test('toRpduProposal closes the builder and thread outside an open revision round', () => {
+  const out = toRpduProposal({ ...flowRow(), status: 'UNDER_REVIEW', current_round: 3 });
+  assert.equal(out.canBuildActionSheet, false);
+  assert.equal(out.actionSheetSeed, null);
+  assert.equal(out.canClarify, false);
+  assert.equal(out.awaitingReply, 0, 'no messages in round 3');
+  const bare = toRpduProposal(row());
+  assert.deepEqual([bare.declines, bare.actionSheets, bare.clarifications], [[], [], []]);
+});
+
+test('toProponentProposal exposes action sheet files and an anonymous thread', () => {
+  const out = toProponentProposal(flowRow());
+  assert.deepEqual(out.actionSheets, [{ round: 1, fileUrl: 'https://x/as-round-1.docx', preparedAt: '2026-10-09T07:00:00Z' }]);
+  assert.equal(out.clarifications.length, 3);
+  for (const message of out.clarifications) assert.equal('authorName' in message, false);
+  assert.deepEqual(out.clarifications.map((c) => c.authorRole), ['PROPONENT', 'RPDU', 'PROPONENT']);
+  assert.equal(out.canClarify, true);
+  const json = JSON.stringify(out);
+  for (const banned of ['Rhea', 'Dan', 'declines', 'CONFLICT_OF_INTEREST', 'preparedBy', '"points"']) assert.equal(json.includes(banned), false, `proponent view leaked "${banned}"`);
+});
+
+test('toBlindReview carries the invitation state and nothing from the thread, sheets or declines', () => {
+  const accepted = toBlindReview(flowRow(), 'r-b');
+  for (const key of ['declines', 'clarifications', 'actionSheets', 'actionSheetSeed', 'canClarify', 'awaitingReply']) assert.equal(key in accepted, false, `blind review has "${key}"`);
+  assert.deepEqual(accepted.invitation, { acceptedAt: '2026-10-09T00:00:02Z', canRespond: false, letterId: 'let-1' });
+  const json = JSON.stringify(accepted);
+  for (const banned of ['Dan', 'Co-author', 'FR-009.01', 'budget', 'as-round-1']) assert.equal(json.includes(banned), false, `blind review leaked "${banned}"`);
+
+  const fresh = row();
+  fresh.reviews = fresh.reviews.map((review) => (review.id === 'r-c' ? { ...review, accepted_at: null, submissions: [] } : review));
+  const pending = toBlindReview(fresh, 'r-c');
+  assert.deepEqual(pending.invitation, { acceptedAt: null, canRespond: true, letterId: null });
+  assert.equal(pending.canSubmit, false, 'not accepted yet');
+  const submittedNotAccepted = toBlindReview({ ...row(), reviews: row().reviews.map((r) => ({ ...r, accepted_at: null })) }, 'r-b');
+  assert.equal(submittedNotAccepted.invitation.canRespond, false, 'a seat with a submission cannot respond');
+});
+
+test('clarification authorRole comes from the proposal owner, not the author\'s current users.role', () => {
+  const base = flowRow();
+  base.clarifications = [
+    { id: 'm-1', round: 2, author_id: 'Ana-id', body: 'Q', created_at: '2026-10-10T00:00:00Z', author: { role: 'RPDU', first_name: 'Ana', middle_name: null, last_name: 'Cruz', suffix: null } },
+    { id: 'm-2', round: 2, author_id: 'Rp-id', body: 'A', created_at: '2026-10-11T00:00:00Z', author: null },
+  ];
+  assert.deepEqual(toRpduProposal(base).clarifications.map((c) => [c.id, c.authorRole]), [['m-1', 'PROPONENT'], ['m-2', 'RPDU']]);
+  assert.deepEqual(toProponentProposal(base).clarifications.map((c) => c.authorRole), ['PROPONENT', 'RPDU']);
 });

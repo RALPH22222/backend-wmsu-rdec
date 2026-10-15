@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 process.env.SUPABASE_URL = 'https://example.supabase.co';
-const { toAihrConcept } = require('../src/services/aihrQueries');
+const { toAihrConcept, listAihrConcepts, loadAihrConcept } = require('../src/services/aihrQueries');
 
 const person = (first, last) => ({ id: `${first}-id`, first_name: first, middle_name: null, last_name: last, suffix: null, college_department: null, departments: { name: 'CCS' } });
 
@@ -46,4 +46,42 @@ test('a real upload preserves the AIHR stage and permits the verdict until techn
   assert.deepEqual(concept.detailedProposal, { id: 'd-1', status: 'PENDING_ASSIGNMENT', submittedAt: '2026-10-03T00:00:00Z', fileUrl: `${process.env.SUPABASE_URL}/storage/v1/object/sign/proposals/d-1/manuscript.pdf` });
   assert.equal(concept.canLogVerdict, true);
   assert.equal(concept.canDeliberate, false);
+});
+
+test('enBanc.notice exposes the proponent EN_BANC_NOTICE letter and its email status', () => {
+  const enBanc = [{ id: 'e-1', outcome: 'APPROVED_FOR_IMPLEMENTATION', note: '', deliberated_on: '2026-10-10', decided_by: 'Rico-id', decided_at: '2026-10-10T00:00:00Z', decider: person('Rico', 'Santos') }];
+  const letters = [
+    { id: 'l-0', template_code: 'WMSU-RPDU-LET-001.01', recipient_id: 'Ana-id', issued_at: '2026-09-11T00:00:00Z', dispatch: null },
+    { id: 'l-x', template_code: 'EN_BANC_NOTICE', recipient_id: 'someone-else', issued_at: '2026-10-09T00:00:00Z', dispatch: { emailStatus: 'sent' } },
+    { id: 'l-1', template_code: 'EN_BANC_NOTICE', recipient_id: 'Ana-id', issued_at: '2026-10-10T01:00:00Z', dispatch: { emailStatus: 'failed' } },
+  ];
+  assert.deepEqual(toAihrConcept(row({ en_banc: enBanc, letters })).enBanc.notice, { letterId: 'l-1', issuedAt: '2026-10-10T01:00:00Z', emailStatus: 'failed' });
+  assert.deepEqual(toAihrConcept(row({ en_banc: enBanc, letters: [{ ...letters[2], dispatch: null }] })).enBanc.notice.emailStatus, 'not_sent');
+  assert.equal(toAihrConcept(row({ en_banc: enBanc, letters: [letters[0]] })).enBanc.notice, null);
+  assert.equal(toAihrConcept(row({ en_banc: enBanc })).enBanc.notice, null);
+});
+
+test('enBanc.notice picks the latest notice for the proponent when there are several', () => {
+  const enBanc = [{ id: 'eb-1', outcome: 'APPROVED_FOR_IMPLEMENTATION', note: '', deliberated_on: '2026-10-10', decided_by: 'Rico-id', decided_at: '2026-10-10T00:00:00Z', decider: person('Rico', 'Santos') }];
+  const letters = [
+    { id: 'l-old', template_code: 'EN_BANC_NOTICE', recipient_id: 'Ana-id', issued_at: '2026-10-08T00:00:00Z', dispatch: { emailStatus: 'sent' } },
+    { id: 'l-1', template_code: 'EN_BANC_NOTICE', recipient_id: 'Ana-id', issued_at: '2026-10-10T01:00:00Z', dispatch: { emailStatus: 'failed' } },
+  ];
+  const expected = { letterId: 'l-1', issuedAt: '2026-10-10T01:00:00Z', emailStatus: 'failed' };
+  assert.deepEqual(toAihrConcept(row({ en_banc: enBanc, letters })).enBanc.notice, expected);
+  assert.deepEqual(toAihrConcept(row({ en_banc: enBanc, letters: [...letters].reverse() })).enBanc.notice, expected);
+});
+
+test('listAihrConcepts and loadAihrConcept embed only the en banc notice letters', async () => {
+  const calls = [];
+  const db = { from: (table) => { const ops = []; calls.push({ table, ops }); const b = {};
+    for (const op of ['select', 'eq', 'order']) b[op] = (...args) => { ops.push([op, ...args]); return b; };
+    b.maybeSingle = () => Promise.resolve({ data: null, error: null });
+    b.then = (resolve, reject) => Promise.resolve({ data: [], error: null }).then(resolve, reject);
+    return b; } };
+  await listAihrConcepts(db);
+  await loadAihrConcept(db, 'c-1');
+  for (const { ops } of calls) {
+    assert.ok(ops.some(([op, column, value]) => op === 'eq' && column === 'letters.template_code' && value === 'EN_BANC_NOTICE'), JSON.stringify(ops));
+  }
 });

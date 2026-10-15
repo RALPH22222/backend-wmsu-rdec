@@ -27,14 +27,16 @@ router.put('/concepts/:id/verdict', uploadAihrScoresheet, async (req, res, next)
 router.put('/concepts/:id/deliberation', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res);
-    res.json({ success: true, data: await actions.recordDecision(req.db, { conceptId: req.params.id, actorId: req.user.id, body: req.body || {} }) });
+    const result = await actions.recordDecision(req.db, { conceptId: req.params.id, actorId: req.user.id, body: req.body || {} });
+    res.json({ success: true, data: result.concept, warning: result.warning || null });
   } catch (error) { sendError(res, error, next); }
 });
 
 router.delete('/concepts/:id/deliberation', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res);
-    res.json({ success: true, data: await actions.withdrawDecision(req.db, { conceptId: req.params.id }) });
+    const result = await actions.withdrawDecision(req.db, { conceptId: req.params.id });
+    res.json({ success: true, data: result.concept, warning: result.warning || null });
   } catch (error) { next(error); }
 });
 

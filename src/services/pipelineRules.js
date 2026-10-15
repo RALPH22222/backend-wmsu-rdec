@@ -69,12 +69,13 @@ const MAX_JUSTIFICATION = 5000;
 const isTerminal = (status) => (ALLOWED_TRANSITIONS[status] || []).length === 0;
 const canTransition = (from, to) => (ALLOWED_TRANSITIONS[from] || []).includes(to);
 
-const canAssignEvaluator = ({ proposal, reviews, candidate }) => {
+const canAssignEvaluator = ({ proposal, reviews, candidate, declinedEvaluatorIds = [] }) => {
   if (proposal.manuscriptSubmitted === false) return { ok: false, reason: 'The detailed proposal has not been submitted yet' };
   if (isClosed(proposal.status)) return { ok: false, reason: 'Assignment is closed' };
   if (reviews.length >= MAX_EVALUATORS_PER_PROPOSAL) return { ok: false, reason: 'Maximum of 3 evaluators already assigned' };
   if (candidate.role !== 'EVALUATOR') return { ok: false, reason: 'User is not an evaluator' };
   if (reviews.some((review) => review.evaluatorId === candidate.id)) return { ok: false, reason: 'Already assigned to this proposal' };
+  if ((declinedEvaluatorIds || []).includes(candidate.id)) return { ok: false, reason: 'This evaluator declined the invitation for this proposal' };
   if (candidate.id === proposal.proponentId) return { ok: false, reason: 'Conflict of interest: evaluator is the proponent' };
   const sameDepartment = candidate.departmentId != null && candidate.departmentId === proposal.proponentDepartmentId;
   return sameDepartment ? { ok: true, warning: 'Same department as the proponent — consider an external reviewer' } : { ok: true };
@@ -134,8 +135,9 @@ const validateSubmission = ({ recommendation, checklist, remarks, hasAssessmentF
   return { ok: errors.length === 0, errors };
 };
 
-const canSubmitReview = ({ proposalStatus, hasSubmissionThisRound }) => {
+const canSubmitReview = ({ proposalStatus, hasSubmissionThisRound, accepted }) => {
   if (proposalStatus !== STATUS.UNDER_REVIEW) return { ok: false, reason: 'Evaluation is closed for this round' };
+  if (!accepted) return { ok: false, reason: 'Accept the invitation before evaluating' };
   if (hasSubmissionThisRound) return { ok: false, reason: 'You have already submitted an evaluation for this round' };
   return { ok: true };
 };
@@ -183,10 +185,91 @@ const canForwardToReo = ({ status, currentRound, reviews, revisions, hasClearanc
   return { ok: status === STATUS.APPROVED && items.every((item) => item.ok), items };
 };
 
+// ---- Flow 7.1 invitation response, 7.3 Action Sheet, 7.4–7.5 clarifications ----
+
+const DECLINE_REASONS = Object.freeze(['CONFLICT_OF_INTEREST', 'UNAVAILABLE', 'OUTSIDE_EXPERTISE', 'OTHER']);
+const MAX_DECLINE_NOTE = 2000;
+const MAX_CLARIFICATION = 2000;
+const MAX_ACTION_SHEET_COMMENT = 7000;
+const MAX_OTHER_COMMENTS = 5000;
+
+/** An evaluator may accept or decline while the review is open, the seat has not accepted, and nothing was submitted from it. */
+const canRespondToInvitation = ({ proposalStatus, acceptedAt, submissionCount }) => {
+  if (isClosed(proposalStatus)) return { ok: false, reason: 'The review is closed' };
+  if (acceptedAt) return { ok: false, reason: 'You have already accepted this invitation' };
+  if (submissionCount > 0) return { ok: false, reason: 'You have already submitted an evaluation' };
+  return { ok: true };
+};
+
+const onOpenRevisionRound = ({ status, round, currentRound }) => status === STATUS.REVISION_REQUESTED && Number(round) === Number(currentRound);
+const canBuildActionSheet = (facts) => (onOpenRevisionRound(facts) ? { ok: true } : { ok: false, reason: 'The action sheet can be built only while a revision is requested for this round' });
+const canPostClarification = (facts) => (onOpenRevisionRound(facts) ? { ok: true } : { ok: false, reason: 'Clarifications are open only while a revision is requested for this round' });
+
+/** Seeds the Proposal Action Sheet from a round's evaluations (`[{ blindLabel, checklist, remarks }]`): one consolidated comment per point. */
+const buildActionSheetSeed = (evaluations) => {
+  const list = Array.isArray(evaluations) ? evaluations : [];
+  const points = {};
+  for (const point of ASSESSMENT_POINTS) {
+    const lines = [];
+    for (const evaluation of list) {
+      const entry = evaluation?.checklist && typeof evaluation.checklist === 'object' ? evaluation.checklist[point.id] : null;
+      if (!entry || typeof entry !== 'object') continue;
+      const comment = trimmed(entry.comment);
+      const pageRef = trimmed(entry.pageRef);
+      if (entry.present === 'NA') lines.push(`${evaluation.blindLabel}: marked N/A${comment ? ` — ${comment}` : ''}`);
+      else if (comment) lines.push(`${evaluation.blindLabel}${pageRef ? ` (${pageRef})` : ''}: ${comment}`);
+    }
+    points[point.id] = lines.join('\n\n');
+  }
+  const otherComments = list.filter((e) => trimmed(e?.remarks)).map((e) => `${e.blindLabel}: ${trimmed(e.remarks)}`).join('\n\n');
+  return { points, otherComments };
+};
+
+/** Keeps only known point ids, trims, enforces lengths, and requires at least one comment. */
+const validateActionSheetInput = ({ points, otherComments } = {}) => {
+  const errors = [];
+  const value = { points: {}, otherComments: trimmed(otherComments) };
+  const source = points && typeof points === 'object' && !Array.isArray(points) ? points : {};
+  for (const point of ASSESSMENT_POINTS) {
+    const text = trimmed(source[point.id]);
+    if (text.length > MAX_ACTION_SHEET_COMMENT) errors.push(`Comment for "${point.label}" must be at most ${MAX_ACTION_SHEET_COMMENT} characters`);
+    value.points[point.id] = text;
+  }
+  if (value.otherComments.length > MAX_OTHER_COMMENTS) errors.push(`Other comments must be at most ${MAX_OTHER_COMMENTS} characters`);
+  if (!Object.values(value.points).some(Boolean) && !value.otherComments) errors.push('Write at least one comment before generating the action sheet');
+  return { ok: errors.length === 0, errors, value };
+};
+
+const validateDeclineInput = ({ reason, note } = {}) => {
+  const errors = [];
+  const text = trimmed(note);
+  if (!DECLINE_REASONS.includes(reason)) errors.push('Choose a reason for declining');
+  if (text.length > MAX_DECLINE_NOTE) errors.push(`Note must be at most ${MAX_DECLINE_NOTE} characters`);
+  return { ok: errors.length === 0, errors, value: { reason, note: text } };
+};
+
+const validateClarificationBody = (body) => {
+  const text = trimmed(body);
+  if (!text) return { ok: false, errors: ['Write a message'], value: '' };
+  if (text.length > MAX_CLARIFICATION) return { ok: false, errors: [`Messages must be at most ${MAX_CLARIFICATION} characters`], value: text };
+  return { ok: true, errors: [], value: text };
+};
+
+/** Proponent messages in `round` posted after the last RPDU message in that round. `messages` are `[{ round, authorRole, createdAt }]`. */
+const countAwaitingReply = (messages, round) => {
+  const inRound = (messages || []).filter((m) => Number(m.round) === Number(round)).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  let count = 0;
+  for (const m of inRound) count = m.authorRole === 'RPDU' ? 0 : count + 1;
+  return count;
+};
+
 const isPlaceholderUrl = (url, supabaseUrl) => {
   if (!url || typeof url !== 'string') return true;
   return !url.startsWith(`${String(supabaseUrl || '').replace(/\/$/, '')}/storage/`);
 };
+
+/** A review round from a route parameter or body: a positive integer of at most six digits, else null. */
+const parseRound = (value) => (/^[1-9][0-9]{0,5}$/.test(String(value ?? '')) ? Number(value) : null);
 
 module.exports = {
   MAX_EVALUATORS_PER_PROPOSAL, INVITATION_TEMPLATE_CODE, STATUS, ALLOWED_TRANSITIONS, RECOMMENDATIONS,
@@ -196,4 +279,7 @@ module.exports = {
   resolveRoundOutcome, normaliseChecklist, validateSubmission, canSubmitReview, canUploadRevision,
   blindLabelFor, blindCodeFor, isRoundClosed, isPlaceholderUrl,
   isClosed, canCheckRevision, canForwardToReo, GATEWAY_LABELS,
+  DECLINE_REASONS, MAX_DECLINE_NOTE, MAX_CLARIFICATION, MAX_ACTION_SHEET_COMMENT, MAX_OTHER_COMMENTS,
+  canRespondToInvitation, canBuildActionSheet, canPostClarification, buildActionSheetSeed,
+  validateActionSheetInput, validateDeclineInput, validateClarificationBody, countAwaitingReply, parseRound,
 };

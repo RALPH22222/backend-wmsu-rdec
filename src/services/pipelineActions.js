@@ -5,6 +5,7 @@ const { storeReviewFile, storeProposalFile } = require('./pipelineStorage');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
+const many = (value) => (Array.isArray(value) ? value : value ? [value] : []);
 
 const write = async (query, what) => {
   const { data, error } = await query;
@@ -50,6 +51,7 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
     proposal: { status: row.status, proponentId: row.proponent_id, proponentDepartmentId: proponent?.department_id ?? null, manuscriptSubmitted: !rules.isPlaceholderUrl(row.detailed_file_url, process.env.SUPABASE_URL) },
     reviews: (row.reviews || []).map((review) => ({ evaluatorId: review.evaluator_id })),
     candidate: { id: candidate.id, role: candidate.role, departmentId: candidate.department_id },
+    declinedEvaluatorIds: many(row.declines).map((decline) => decline.evaluator_id),
   });
   if (!check.ok) throw fail(409, check.reason);
 
@@ -73,6 +75,51 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
   return { proposal: queries.toRpduProposal(await mustLoad(db, row.id)), warning: check.warning };
 };
 
+/** After an evaluator's compare-and-set matched zero rows: the seat is gone (RPDU removed it) → 404, otherwise they already responded → 409.
+ *  A failed re-read keeps the 409. */
+const respondedOrGone = async (db, reviewId) => {
+  const { data: seat, error } = await db.from('technical_reviews').select('id').eq('id', reviewId).maybeSingle();
+  if (!error && !seat) return fail(404, 'Assigned review not found.');
+  return fail(409, 'You have already responded to this invitation.');
+};
+
+/** Deletes one seat. `requireUnaccepted` deletes it only while it has not accepted (compare-and-set for a decline racing an accept).
+ *  A restricted delete (23503, the seat has a submission) → 409; zero rows matched → 409 (404 for a decline whose seat is gone);
+ *  any other error → 503. */
+const deleteSeat = async (db, { reviewId, requireUnaccepted = false }) => {
+  let removal = db.from('technical_reviews').delete().eq('id', reviewId);
+  if (requireUnaccepted) removal = removal.is('accepted_at', null);
+  const { data: deleted, error: deleteError } = await removal.select('id');
+  if (deleteError) {
+    if (deleteError.code === '23503') throw fail(409, 'This evaluator has already submitted an evaluation');
+    throw fail(503, `Unable to save the removal: ${deleteError.message}`);
+  }
+  if (!deleted || deleted.length === 0) {
+    if (requireUnaccepted) throw await respondedOrGone(db, reviewId);
+    throw fail(409, 'This assignment was already removed. Refresh.');
+  }
+};
+
+/** After a seat is gone: moves the proposal back to PENDING_ASSIGNMENT when the panel dropped below 3, and reopens the review if a racing
+ *  assignment refilled the panel. Idempotent; a later assign/unassign heals a run that failed midway. Shared by RPDU removal and a decline. */
+const settlePanelAfterRemoval = async (db, { row, actorId, note }) => {
+  const { count, error: countError } = await db.from('technical_reviews').select('id', { count: 'exact', head: true }).eq('detailed_proposal_id', row.id);
+  if (countError) throw fail(503, `Unable to count the panel: ${countError.message}`);
+  const fresh = await mustLoad(db, row.id);
+  const next = rules.statusAfterUnassignment(fresh.status, count || 0);
+  if (next !== fresh.status && await setStatus(db, fresh, next, { note, by: actorId })) {
+    // An assignment that raced this removal may have refilled the panel after our count; reopen the review if so.
+    const { count: recount, error: recountError } = await db.from('technical_reviews').select('id', { count: 'exact', head: true }).eq('detailed_proposal_id', row.id);
+    if (recountError) throw fail(503, `Unable to count the panel: ${recountError.message}`);
+    if ((recount || 0) >= rules.MAX_EVALUATORS_PER_PROPOSAL) {
+      const reloaded = await mustLoad(db, row.id);
+      if (reloaded.status === rules.STATUS.PENDING_ASSIGNMENT) {
+        await setStatus(db, reloaded, rules.STATUS.UNDER_REVIEW, { note: 'Panel complete — review reopened', by: actorId });
+      }
+    }
+  }
+};
+
 const unassignEvaluator = async (db, { reviewId, actorId }) => {
   const { data: review, error } = await db.from('technical_reviews').select('id, detailed_proposal_id, evaluator_id').eq('id', reviewId).maybeSingle();
   if (error) throw fail(503, `Unable to read the assignment: ${error.message}`);
@@ -89,28 +136,8 @@ const unassignEvaluator = async (db, { reviewId, actorId }) => {
   const check = rules.canUnassign({ proposalStatus: row.status, submissionCount: submissionCount || 0, invitationIssued: (letterCount || 0) > 0 });
   if (!check.ok) throw fail(409, check.reason);
 
-  const { data: deleted, error: deleteError } = await db.from('technical_reviews').delete().eq('id', reviewId).select('id');
-  if (deleteError) {
-    if (deleteError.code === '23503') throw fail(409, 'This evaluator has already submitted an evaluation');
-    throw fail(503, `Unable to save the removal: ${deleteError.message}`);
-  }
-  if (!deleted || deleted.length === 0) throw fail(404, 'Assignment not found.');
-  const { count, error: countError } = await db.from('technical_reviews').select('id', { count: 'exact', head: true }).eq('detailed_proposal_id', row.id);
-  if (countError) throw fail(503, `Unable to count the panel: ${countError.message}`);
-  const fresh = await mustLoad(db, row.id);
-  const next = rules.statusAfterUnassignment(fresh.status, count || 0);
-  if (next !== fresh.status && await setStatus(db, fresh, next, { note: 'Evaluator removed — panel incomplete', by: actorId })) {
-    // An assignment that raced this removal may have refilled the panel after our count; reopen the review if so.
-    const { count: recount, error: recountError } = await db.from('technical_reviews').select('id', { count: 'exact', head: true }).eq('detailed_proposal_id', row.id);
-    if (recountError) throw fail(503, `Unable to count the panel: ${recountError.message}`);
-    if ((recount || 0) >= rules.MAX_EVALUATORS_PER_PROPOSAL) {
-      const reloaded = await mustLoad(db, row.id);
-      if (reloaded.status === rules.STATUS.PENDING_ASSIGNMENT) {
-        await setStatus(db, reloaded, rules.STATUS.UNDER_REVIEW, { note: 'Panel complete — review reopened', by: actorId });
-      }
-    }
-  }
-
+  await deleteSeat(db, { reviewId });
+  await settlePanelAfterRemoval(db, { row, actorId, note: 'Evaluator removed — panel incomplete' });
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
@@ -158,7 +185,7 @@ const submitReview = async (db, { reviewId, userId, body, files }) => {
 
   const mine = (row.reviews || []).find((item) => item.id === reviewId);
   const hasSubmissionThisRound = (mine?.submissions || []).some((s) => s.round === row.current_round);
-  const gate = rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound });
+  const gate = rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound, accepted: Boolean(mine?.accepted_at) });
   if (!gate.ok) throw fail(409, gate.reason);
 
   const round = row.current_round;
@@ -177,6 +204,49 @@ const submitReview = async (db, { reviewId, userId, body, files }) => {
   // Sync the review row and resolve the round; idempotent, so a retry after a partial failure heals it.
   const outcome = await reconcileRound(db, row.id);
   return { review: queries.toBlindReview(await mustLoad(db, row.id), reviewId), roundOutcome: outcome };
+};
+
+/** Flow 7.1: the evaluator accepts (with the no-conflict declaration) or declines the invitation for their seat.
+ *  Accept → `{ accepted: true, review: BlindReview }`; decline → the seat is freed and `{ accepted: false }`. */
+const respondToInvitation = async (db, { reviewId, userId, body }) => {
+  const { data: review, error } = await db.from('technical_reviews').select('id, detailed_proposal_id, evaluator_id, accepted_at').eq('id', reviewId).maybeSingle();
+  if (error) throw fail(503, `Unable to read the assignment: ${error.message}`);
+  if (!review || review.evaluator_id !== userId) throw fail(404, 'Assigned review not found.');
+  const row = await mustLoad(db, review.detailed_proposal_id);
+  const mine = (row.reviews || []).find((item) => item.id === reviewId);
+  const gate = rules.canRespondToInvitation({ proposalStatus: row.status, acceptedAt: review.accepted_at, submissionCount: (mine?.submissions || []).length });
+  if (!gate.ok) throw fail(409, gate.reason);
+
+  if (body?.accept === true) {
+    if (body.declaration !== true) throw fail(400, 'Confirm the no-conflict-of-interest declaration to accept.');
+    const now = new Date().toISOString();
+    const { data: updated, error: updateError } = await db.from('technical_reviews').update({ accepted_at: now, updated_at: now }).eq('id', reviewId).is('accepted_at', null).select('id');
+    if (updateError) throw fail(503, `Unable to save your response: ${updateError.message}`);
+    if (!updated || updated.length === 0) throw await respondedOrGone(db, reviewId);
+    return { accepted: true, review: queries.toBlindReview(await mustLoad(db, row.id), reviewId) };
+  }
+  if (body?.accept !== false) throw fail(400, '`accept` must be true or false.');
+
+  const input = rules.validateDeclineInput({ reason: body.reason, note: body.note });
+  if (!input.ok) throw fail(400, input.errors.join('. '));
+  const { data: decline, error: declineError } = await db.from('technical_review_declines')
+    .insert({ detailed_proposal_id: row.id, evaluator_id: userId, reason: input.value.reason, note: input.value.note }).select('id').single();
+  if (declineError) {
+    if (declineError.code === '23505') throw fail(409, 'You have already declined this invitation.');
+    throw fail(503, `Unable to save your response: ${declineError.message}`);
+  }
+  try {
+    await deleteSeat(db, { reviewId, requireUnaccepted: true });
+  } catch (removalError) {
+    // The seat stays (it was accepted or evaluated meanwhile, or the delete failed); drop the decline so RPDU does not see a phantom one.
+    const { error: undoError } = await db.from('technical_review_declines').delete().eq('id', decline.id);
+    if (undoError) console.warn(`Unable to undo decline ${decline.id} after the seat delete failed: ${undoError.message}`);
+    throw removalError;
+  }
+  // The seat is gone, so the decline stands even if settling fails; the settle is idempotent and a later assign/unassign heals it.
+  // The proponent-visible history note names neither the evaluator nor the reason (decision 5).
+  await settlePanelAfterRemoval(db, { row, actorId: userId, note: 'Evaluator declined the invitation — panel incomplete' });
+  return { accepted: false };
 };
 
 // ---- Proponent ------------------------------------------------------------
@@ -295,4 +365,49 @@ const forwardToReo = async (db, { proposalId, actorId }) => {
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
-module.exports = { fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, reconcileRound, submitReview, submitDetailedProposal, uploadRevision, checkRevision, forwardToReo };
+// ---- Flow 7.3 Proposal Action Sheet and 7.4–7.5 clarifications ------------
+
+/** RPDU builds (or rebuilds) the consolidated FR-007.00 action sheet for the open revision round; the .docx is generated and stored. */
+const buildActionSheet = async (db, { proposalId, round, actorId, body }) => {
+  const row = await mustLoad(db, proposalId);
+  const gate = rules.canBuildActionSheet({ status: row.status, round, currentRound: row.current_round });
+  if (!gate.ok) throw fail(409, gate.reason);
+  const input = rules.validateActionSheetInput(body || {});
+  if (!input.ok) throw fail(400, input.errors.join('. '));
+
+  const docx = require('./actionSheetDocx');
+  const buffer = await docx.render({
+    title: one(row.concept)?.title || 'Untitled proposal',
+    principalInvestigator: queries.fullName(one(row.proponent)),
+    date: docx.manilaDate(),
+    round,
+    points: input.value.points,
+    otherComments: input.value.otherComments,
+  });
+  const fileUrl = await storeProposalFile(db, row.id, `action-sheet-round-${round}`, { buffer, originalname: 'action-sheet.docx', mimetype: docx.DOCX_MIME });
+  const { error: upsertError } = await db.from('proposal_action_sheets').upsert({
+    detailed_proposal_id: row.id, round, points: input.value.points, other_comments: input.value.otherComments,
+    file_url: fileUrl, prepared_by: actorId, updated_at: new Date().toISOString(),
+  }, { onConflict: 'detailed_proposal_id,round' }).select('id');
+  if (upsertError) throw fail(503, `Unable to save the action sheet: ${upsertError.message}`);
+  // If a revision upload advanced the round meanwhile, the row for the old round is harmless; return the fresh state either way.
+  return queries.toRpduProposal(await mustLoad(db, row.id));
+};
+
+/** Proponent (owner) or RPDU/ADMIN posts a message to the round's clarification thread while a revision is requested. */
+const postClarification = async (db, { proposalId, round, userId, role, body }) => {
+  const row = await mustLoad(db, proposalId);
+  if (role === 'PROPONENT' && row.proponent_id !== userId) throw fail(404, 'Detailed proposal not found.');
+  const input = rules.validateClarificationBody(body);
+  if (!input.ok) throw fail(400, input.errors.join('. '));
+  const gate = rules.canPostClarification({ status: row.status, round, currentRound: row.current_round });
+  if (!gate.ok) throw fail(409, gate.reason);
+  await write(db.from('revision_clarifications').insert({ detailed_proposal_id: row.id, round, author_id: userId, body: input.value }).select('id'), 'your message');
+  const fresh = await mustLoad(db, row.id);
+  return role === 'PROPONENT' ? queries.toProponentProposal(fresh) : queries.toRpduProposal(fresh);
+};
+
+module.exports = {
+  fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, reconcileRound, submitReview,
+  submitDetailedProposal, uploadRevision, checkRevision, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
+};

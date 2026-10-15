@@ -163,3 +163,53 @@ alter table public.users drop column is_rpdu_head;
 ```
 
 **Why.** RPDU is one office with shared authority, per the manager's ruling on 2026-10-15. The Head-only guards on steps 7.1 and 7.6 were removed, so the flag has no reader. Applied on 2026-10-15 as migration `users_drop_is_rpdu_head`.
+
+## 11. Invitation response, declines, action sheets, clarifications, en banc notice code (2026-10-16; tracked as `coi_gate_action_sheets_clarifications_en_banc_notice`)
+
+```sql
+-- 7.1 invitation response
+alter table public.technical_reviews add column accepted_at timestamptz;
+update public.technical_reviews set accepted_at = created_at where accepted_at is null;  -- backfill: seats assigned before the gate existed
+create type public.review_decline_reason as enum ('CONFLICT_OF_INTEREST', 'UNAVAILABLE', 'OUTSIDE_EXPERTISE', 'OTHER');
+create table public.technical_review_declines (
+  id uuid primary key default gen_random_uuid(),
+  detailed_proposal_id uuid not null references public.detailed_proposals(id) on delete cascade,
+  evaluator_id uuid not null references public.users(id),
+  reason public.review_decline_reason not null,
+  note text not null default '' check (length(note) <= 2000),
+  declined_at timestamptz not null default now(),
+  unique (detailed_proposal_id, evaluator_id)
+);
+alter table public.technical_review_declines enable row level security;   -- no policies: service role only
+-- 7.3 consolidated Proposal Action Sheet (WMSU-RPDU-FR-007.00), one per round
+create table public.proposal_action_sheets (
+  id uuid primary key default gen_random_uuid(),
+  detailed_proposal_id uuid not null references public.detailed_proposals(id) on delete cascade,
+  round integer not null check (round >= 1),
+  points jsonb not null check (jsonb_typeof(points) = 'object'),           -- { "<assessment point id>": "<consolidated comment>" }
+  other_comments text not null default '' check (length(other_comments) <= 5000),
+  file_url text not null check (length(btrim(file_url)) > 0),            -- generated .docx in the `proposals` bucket (signed URL)
+  prepared_by uuid not null references public.users(id),
+  prepared_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (detailed_proposal_id, round)
+);
+alter table public.proposal_action_sheets enable row level security;
+-- 7.4-7.5 proponent <-> RPDU clarification thread, per round
+create table public.revision_clarifications (
+  id uuid primary key default gen_random_uuid(),
+  detailed_proposal_id uuid not null references public.detailed_proposals(id) on delete cascade,
+  round integer not null check (round >= 1),
+  author_id uuid not null references public.users(id),
+  body text not null check (length(btrim(body)) between 1 and 2000),
+  created_at timestamptz not null default now()
+);
+create index revision_clarifications_proposal_round_idx on public.revision_clarifications (detailed_proposal_id, round, created_at);
+alter table public.revision_clarifications enable row level security;
+-- 5.1 system-issued en banc notice letter
+alter table public.official_letters drop constraint official_letters_template_code_check;
+alter table public.official_letters add constraint official_letters_template_code_check
+  check (template_code = any (array['WMSU-RPDU-LET-001.01', 'WMSU-RPDU-LET-003.00', 'WMSU-RPDU-CERT-001.00', 'EN_BANC_NOTICE']));
+```
+
+**Why.** Flow 7.1 asks each invited technical reviewer to accept or decline (the Letter for Reviewer, WMSU-RPDU-LET-003.00, binds them to the double-blind protocol): `accepted_at` records acceptance and gates evaluation (`canSubmitReview`); a decline deletes the seat (so the panel count, blind labels, round resolution and the certificate trigger keep counting live seats only) and leaves a `technical_review_declines` row so RPDU sees who declined and why and the same evaluator cannot be re-assigned to that proposal (`canAssignEvaluator`). Flow 7.3's Proposal Action Sheet is now built by RPDU in the portal from the three evaluations and generated as a Word file (`proposal_action_sheets`, one per round; `points` holds RPDU's edited consolidation keyed by the assessment point ids in `src/services/pipelineRules.js`). Flow 7.4-7.5's clarifications before the revision upload are `revision_clarifications`, readable by the proponent and RPDU only and open while the proposal is `REVISION_REQUESTED` on that round. Flow 5.1's notice that a conditionally approved proposal qualified for implementation is issued automatically as an `official_letters` row with the internal template code `EN_BANC_NOTICE` (the QMSO masterlist has no code for the "Conditional Approval Letter"; replace the constant in `src/services/letterTemplates.js` and this check when the manager supplies one). Applied on 2026-10-16.
