@@ -1,10 +1,84 @@
 const express = require('express');
 const crypto = require('node:crypto');
+const path = require('path');
+const fs = require('fs');
+const multer = require('multer');
 const supabase = require('../../config/supabase');
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
+const {
+  ALLOWED_MINUTES_EXTENSIONS,
+  ALLOWED_MINUTES_MIMES,
+  MAX_MINUTES_FILE_SIZE,
+  buildDefaultRollCall,
+  validateRollCallInput,
+  summarizeRollCall,
+  validateMinutesInput,
+} = require('../../services/inceptionRosterMinutes');
 
 const router = express.Router();
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 365 * 5; // 5 years
+
+const MINUTES_UPLOADS_DIR = path.resolve(__dirname, '../../../public/uploads/inception-minutes');
+if (!fs.existsSync(MINUTES_UPLOADS_DIR)) {
+  fs.mkdirSync(MINUTES_UPLOADS_DIR, { recursive: true });
+}
+
+const minutesUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_MINUTES_FILE_SIZE },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (ALLOWED_MINUTES_EXTENSIONS.includes(ext) && (!file.mimetype || ALLOWED_MINUTES_MIMES.includes(file.mimetype))) {
+      return cb(null, true);
+    }
+    cb(Object.assign(new Error('Invalid minutes file format. Only PDF (.pdf) and Word documents (.doc, .docx) are allowed.'), { status: 400 }));
+  },
+});
+
+const uploadMinutesMiddleware = (req, res, next) => {
+  const contentType = String(req.headers['content-type'] || '');
+  if (!contentType.includes('multipart/form-data')) return next();
+  minutesUpload.single('minutes_file')(req, res, (err) => {
+    if (!err) return next();
+    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(400).json({ success: false, message: 'Minutes file size exceeds the 15 MB limit.' });
+    }
+    return res.status(err.status || 400).json({ success: false, message: err.message || 'Minutes file upload failed.' });
+  });
+};
+
+async function storeMinutesDocument(db, meetingId, file) {
+  const ext = path.extname(file.originalname || '').toLowerCase() || '.pdf';
+  const cleanBase = path.basename(file.originalname || 'inception-minutes', ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const storagePath = `inception-minutes/${meetingId}/${crypto.randomUUID()}_${cleanBase}${ext}`;
+
+  try {
+    const { error: uploadError } = await db.storage
+      .from('proposals')
+      .upload(storagePath, file.buffer, {
+        contentType: file.mimetype || 'application/pdf',
+        upsert: true,
+      });
+
+    if (!uploadError) {
+      const { data: signedData, error: signError } = await db.storage
+        .from('proposals')
+        .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS);
+
+      if (!signError && signedData?.signedUrl) {
+        return signedData.signedUrl;
+      }
+    }
+  } catch (err) {
+    console.warn('Supabase storage upload for inception minutes fell back to local disk:', err.message);
+  }
+
+  const localFilename = `${meetingId}-${Date.now()}-${cleanBase}${ext}`;
+  const localFilePath = path.join(MINUTES_UPLOADS_DIR, localFilename);
+  fs.writeFileSync(localFilePath, file.buffer);
+  return `/uploads/inception-minutes/${localFilename}`;
+}
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -54,7 +128,22 @@ const formatMeeting = (row) => {
     if (timePart) timeStr = timePart.slice(0, 5);
   }
 
-  return {
+  const projectsList = Array.isArray(meta.projects) && meta.projects.length > 0
+    ? meta.projects
+    : [
+        {
+          contractId: meta.contractId || (row.detailed_proposal_id ? `psc-${row.detailed_proposal_id.slice(0, 8)}` : undefined),
+          contractNumber: meta.contractNumber || 'PSC-2026-786',
+          proposalId: proposal?.id || row.detailed_proposals?.concept_proposal_id || meta.proposalId || 'prop-1',
+          proposalCode: meta.proposalCode || 'WMSU-RES-2026-001',
+          projectTitle: proposal?.title || meta.projectTitle || 'Institutional Research Project',
+          leadInvestigator: proponentName || meta.leadInvestigator || 'Lead Researcher',
+          studyLeaderCollege: proponent?.departments?.name || meta.studyLeaderCollege,
+          studyLeaderDepartment: meta.studyLeaderDepartment,
+        }
+      ];
+
+  const baseMeeting = {
     id: row.id,
     contractId: meta.contractId || (row.detailed_proposal_id ? `psc-${row.detailed_proposal_id.slice(0, 8)}` : undefined),
     contractNumber: meta.contractNumber || 'PSC-2026-786',
@@ -78,22 +167,22 @@ const formatMeeting = (row) => {
     specialOrderNumber: meta.specialOrderNumber || '',
     specialOrderDate: meta.specialOrderDate || dateStr,
     completedDate: meta.completedDate || '',
-    projects: Array.isArray(meta.projects) && meta.projects.length > 0
-      ? meta.projects
-      : [
-          {
-            contractId: meta.contractId || (row.detailed_proposal_id ? `psc-${row.detailed_proposal_id.slice(0, 8)}` : undefined),
-            contractNumber: meta.contractNumber || 'PSC-2026-786',
-            proposalId: proposal?.id || row.detailed_proposals?.concept_proposal_id || meta.proposalId || 'prop-1',
-            proposalCode: meta.proposalCode || 'WMSU-RES-2026-001',
-            projectTitle: proposal?.title || meta.projectTitle || 'Institutional Research Project',
-            leadInvestigator: proponentName || meta.leadInvestigator || 'Lead Researcher',
-            studyLeaderCollege: proponent?.departments?.name || meta.studyLeaderCollege,
-            studyLeaderDepartment: meta.studyLeaderDepartment,
-          }
-        ],
+    projects: projectsList,
+    rollCall: meta.rollCall,
+    minutesPdf: meta.minutesPdf || null,
+    resolutionsSummary: meta.resolutionsSummary || '',
+    notes: meta.notes || '',
+    rosterLoggedAt: meta.rosterLoggedAt || null,
+    minutesUploadedAt: meta.minutesUploadedAt || null,
     createdAt: row.created_at,
     updatedAt: meta.updatedAt || row.created_at,
+  };
+
+  const rollCall = buildDefaultRollCall(baseMeeting);
+  return {
+    ...baseMeeting,
+    rollCall,
+    attendanceSummary: summarizeRollCall(rollCall),
   };
 };
 // ----------------------------------------------------------------------------
@@ -300,7 +389,11 @@ const createMeetingHandler = async (req, res, next) => {
       meetingTime,
       venue,
       attendees,
+      rollCall,
       agenda,
+      resolutionsSummary,
+      notes,
+      minutesPdf,
       specialOrderStatus,
       specialOrderNumber,
       status,
@@ -359,6 +452,18 @@ const createMeetingHandler = async (req, res, next) => {
     } catch {
       isoDate = new Date().toISOString();
     }
+
+    const initialRollCall = Array.isArray(rollCall) && rollCall.length > 0
+      ? validateRollCallInput(rollCall).rollCall
+      : buildDefaultRollCall({
+          projects: projectList,
+          leadInvestigator: (leadInvestigator || projectList.map((p) => p.leadInvestigator).filter(Boolean).join(', ')).trim(),
+          studyLeaderCollege: projectList[0]?.studyLeaderCollege || studyLeaderCollege,
+          studyLeaderDepartment: projectList[0]?.studyLeaderDepartment || studyLeaderDepartment,
+          projectTitle: effectiveTitle.trim(),
+          attendees: Array.isArray(attendees) ? attendees : [],
+        });
+
     const meta = {
       contractId: projectList[0]?.contractId || contractId,
       contractNumber: projectList[0]?.contractNumber || contractNumber || 'PSC-2026',
@@ -373,8 +478,14 @@ const createMeetingHandler = async (req, res, next) => {
       meetingDate,
       meetingTime,
       venue: venue.trim(),
-      attendees: Array.isArray(attendees) ? attendees : [],
+      attendees: Array.isArray(attendees) && attendees.length > 0
+        ? attendees
+        : initialRollCall.map((r) => (r.name ? `${r.role} (${r.name})` : r.role)),
+      rollCall: initialRollCall,
       agenda: (agenda || '').trim(),
+      resolutionsSummary: typeof resolutionsSummary === 'string' ? resolutionsSummary.trim() : '',
+      notes: typeof notes === 'string' ? notes.trim() : '',
+      minutesPdf: minutesPdf || null,
       specialOrderStatus: specialOrderStatus || 'pending_request',
       specialOrderNumber: (specialOrderNumber || '').trim(),
       specialOrderDate: meetingDate,
@@ -439,7 +550,11 @@ const updateMeetingHandler = async (req, res, next) => {
       meetingTime,
       venue,
       attendees,
+      rollCall,
       agenda,
+      resolutionsSummary,
+      notes,
+      minutesPdf,
       specialOrderStatus,
       specialOrderNumber,
       status,
@@ -470,8 +585,18 @@ const updateMeetingHandler = async (req, res, next) => {
     if (meetingDate) meta.meetingDate = meetingDate;
     if (meetingTime) meta.meetingTime = meetingTime;
     if (venue) meta.venue = venue.trim();
-    if (attendees) meta.attendees = attendees;
-    if (agenda !== undefined) meta.agenda = agenda.trim();
+    if (Array.isArray(attendees) && attendees.length > 0) meta.attendees = attendees;
+    if (Array.isArray(rollCall)) {
+      const validated = validateRollCallInput(rollCall);
+      if (!validated.ok) throw fail(400, validated.errors[0]);
+      meta.rollCall = validated.rollCall;
+      meta.attendees = validated.rollCall.map((r) => (r.name ? `${r.role} (${r.name})` : r.role));
+      meta.rosterLoggedAt = new Date().toISOString();
+    }
+    if (agenda !== undefined && agenda !== '') meta.agenda = agenda.trim();
+    if (resolutionsSummary !== undefined) meta.resolutionsSummary = String(resolutionsSummary).trim();
+    if (notes !== undefined) meta.notes = String(notes).trim();
+    if (minutesPdf !== undefined) meta.minutesPdf = minutesPdf;
     if (specialOrderStatus) meta.specialOrderStatus = specialOrderStatus;
     if (specialOrderNumber !== undefined) meta.specialOrderNumber = specialOrderNumber.trim();
     if (status) meta.status = status;
@@ -533,6 +658,261 @@ const updateMeetingHandler = async (req, res, next) => {
 
 router.put('/:id', updateMeetingHandler);
 router.put('/meetings/:id', updateMeetingHandler);
+
+// ----------------------------------------------------------------------------
+// PATCH /api/scheduling/:id/roster / PATCH /api/scheduling/meetings/:id/roster
+// Log attendee roll-call for Inception Meeting
+// ----------------------------------------------------------------------------
+const updateRosterHandler = async (req, res, next) => {
+  try {
+    const db = req.schedulingDb;
+    const { id } = req.params;
+    const { rollCall, notes, resolutionsSummary } = req.body || {};
+    if (!uuidRegex.test(id)) throw fail(400, 'Invalid meeting ID format.');
+
+    const validation = validateRollCallInput(rollCall);
+    if (!validation.ok) throw fail(400, validation.errors[0]);
+
+    const { data: existing, error: fetchErr } = await db.from('project_implementations')
+      .select('id,special_order_file_url,status').eq('id', id).maybeSingle();
+    if (fetchErr || !existing) throw fail(404, 'Inception meeting not found.');
+
+    let meta = {};
+    try { meta = JSON.parse(existing.special_order_file_url || '{}'); } catch { meta = {}; }
+
+    const now = new Date().toISOString();
+    meta.rollCall = validation.rollCall;
+    meta.attendees = validation.rollCall.map((r) => (r.name ? `${r.role} (${r.name})` : r.role));
+    meta.rosterLoggedAt = now;
+    if (notes !== undefined) meta.notes = String(notes || '').trim();
+    if (resolutionsSummary !== undefined) meta.resolutionsSummary = String(resolutionsSummary || '').trim();
+    meta.updatedAt = now;
+
+    const { data: updated, error: updateErr } = await db.from('project_implementations')
+      .update({
+        special_order_file_url: JSON.stringify(meta),
+      })
+      .eq('id', id)
+      .select(`
+        id,
+        detailed_proposal_id,
+        inception_meeting_date,
+        special_order_file_url,
+        status,
+        created_at,
+        detailed_proposals (
+          id,
+          concept_proposal_id,
+          concept_proposals (
+            id,
+            title,
+            proponent_id,
+            users (
+              id,
+              first_name,
+              last_name,
+              department_id,
+              departments (name)
+            )
+          )
+        )
+      `)
+      .single();
+
+    if (updateErr) throw fail(503, `Failed to save attendee roll-call: ${updateErr.message}`);
+
+    res.json({ success: true, data: formatMeeting(updated) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+router.patch('/:id/roster', updateRosterHandler);
+router.patch('/meetings/:id/roster', updateRosterHandler);
+
+// ----------------------------------------------------------------------------
+// POST & PUT /api/scheduling/:id/minutes / /api/scheduling/meetings/:id/minutes
+// Upload official minutes/resolutions of the Inception Meeting
+// ----------------------------------------------------------------------------
+const saveMinutesHandler = async (req, res, next) => {
+  try {
+    const db = req.schedulingDb;
+    const { id } = req.params;
+    if (!uuidRegex.test(id)) throw fail(400, 'Invalid meeting ID format.');
+
+    const { data: existing, error: fetchErr } = await db.from('project_implementations')
+      .select('id,special_order_file_url,status').eq('id', id).maybeSingle();
+    if (fetchErr || !existing) throw fail(404, 'Inception meeting not found.');
+
+    let meta = {};
+    try { meta = JSON.parse(existing.special_order_file_url || '{}'); } catch { meta = {}; }
+
+    let parsedMinutesPdf = req.body?.minutesPdf;
+    if (typeof parsedMinutesPdf === 'string' && parsedMinutesPdf.trim()) {
+      try { parsedMinutesPdf = JSON.parse(parsedMinutesPdf); } catch { parsedMinutesPdf = null; }
+    }
+
+    let parsedRollCall = req.body?.rollCall;
+    if (typeof parsedRollCall === 'string' && parsedRollCall.trim()) {
+      try { parsedRollCall = JSON.parse(parsedRollCall); } catch { parsedRollCall = null; }
+    }
+
+    const validation = validateMinutesInput({
+      file: req.file,
+      minutesPdf: parsedMinutesPdf,
+      existingMinutesPdf: meta.minutesPdf,
+      resolutionsSummary: req.body?.resolutionsSummary ?? meta.resolutionsSummary,
+      notes: req.body?.notes ?? meta.notes,
+    });
+    if (!validation.ok) throw fail(400, validation.errors[0]);
+
+    const now = new Date().toISOString();
+
+    if (req.file) {
+      const fileUrl = await storeMinutesDocument(db, id, req.file);
+      meta.minutesPdf = {
+        name: req.file.originalname || 'Inception_Meeting_Minutes.pdf',
+        size: req.file.size || 0,
+        uploadedAt: now,
+        fileUrl,
+      };
+      meta.minutesUploadedAt = now;
+    } else if (parsedMinutesPdf && typeof parsedMinutesPdf === 'object' && parsedMinutesPdf.name) {
+      meta.minutesPdf = {
+        name: String(parsedMinutesPdf.name).trim(),
+        size: Number(parsedMinutesPdf.size) || 0,
+        uploadedAt: parsedMinutesPdf.uploadedAt || now,
+        fileUrl: parsedMinutesPdf.fileUrl || undefined,
+        dataUrl: parsedMinutesPdf.dataUrl || undefined,
+      };
+      meta.minutesUploadedAt = now;
+    }
+
+    if (req.body?.resolutionsSummary !== undefined) {
+      meta.resolutionsSummary = validation.resolutionsSummary;
+    }
+    if (req.body?.notes !== undefined) {
+      meta.notes = validation.notes;
+    }
+    if (Array.isArray(parsedRollCall) && parsedRollCall.length > 0) {
+      const rcCheck = validateRollCallInput(parsedRollCall);
+      if (!rcCheck.ok) throw fail(400, rcCheck.errors[0]);
+      meta.rollCall = rcCheck.rollCall;
+      meta.attendees = rcCheck.rollCall.map((r) => (r.name ? `${r.role} (${r.name})` : r.role));
+      meta.rosterLoggedAt = now;
+    }
+
+    const markCompleted = req.body?.markCompleted === true || req.body?.markCompleted === 'true' || req.body?.status === 'completed';
+    const nextStatus = markCompleted ? 'completed' : existing.status;
+    if (markCompleted) {
+      meta.status = 'completed';
+      meta.completedDate = req.body?.completedDate || now.split('T')[0];
+    }
+    meta.updatedAt = now;
+
+    const { data: updated, error: updateErr } = await db.from('project_implementations')
+      .update({
+        status: nextStatus,
+        special_order_file_url: JSON.stringify(meta),
+      })
+      .eq('id', id)
+      .select(`
+        id,
+        detailed_proposal_id,
+        inception_meeting_date,
+        special_order_file_url,
+        status,
+        created_at,
+        detailed_proposals (
+          id,
+          concept_proposal_id,
+          concept_proposals (
+            id,
+            title,
+            proponent_id,
+            users (
+              id,
+              first_name,
+              last_name,
+              department_id,
+              departments (name)
+            )
+          )
+        )
+      `)
+      .single();
+
+    if (updateErr) throw fail(503, `Failed to save inception minutes: ${updateErr.message}`);
+
+    res.json({ success: true, data: formatMeeting(updated) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+router.post('/:id/minutes', uploadMinutesMiddleware, saveMinutesHandler);
+router.post('/meetings/:id/minutes', uploadMinutesMiddleware, saveMinutesHandler);
+router.put('/:id/minutes', uploadMinutesMiddleware, saveMinutesHandler);
+router.put('/meetings/:id/minutes', uploadMinutesMiddleware, saveMinutesHandler);
+
+// ----------------------------------------------------------------------------
+// DELETE /api/scheduling/:id/minutes / DELETE /api/scheduling/meetings/:id/minutes
+// Remove uploaded minutes file
+// ----------------------------------------------------------------------------
+const deleteMinutesHandler = async (req, res, next) => {
+  try {
+    const db = req.schedulingDb;
+    const { id } = req.params;
+    if (!uuidRegex.test(id)) throw fail(400, 'Invalid meeting ID format.');
+
+    const { data: existing, error: fetchErr } = await db.from('project_implementations')
+      .select('id,special_order_file_url').eq('id', id).maybeSingle();
+    if (fetchErr || !existing) throw fail(404, 'Inception meeting not found.');
+
+    let meta = {};
+    try { meta = JSON.parse(existing.special_order_file_url || '{}'); } catch { meta = {}; }
+    meta.minutesPdf = null;
+    meta.updatedAt = new Date().toISOString();
+
+    const { data: updated, error: updateErr } = await db.from('project_implementations')
+      .update({ special_order_file_url: JSON.stringify(meta) })
+      .eq('id', id)
+      .select(`
+        id,
+        detailed_proposal_id,
+        inception_meeting_date,
+        special_order_file_url,
+        status,
+        created_at,
+        detailed_proposals (
+          id,
+          concept_proposal_id,
+          concept_proposals (
+            id,
+            title,
+            proponent_id,
+            users (
+              id,
+              first_name,
+              last_name,
+              department_id,
+              departments (name)
+            )
+          )
+        )
+      `)
+      .single();
+
+    if (updateErr) throw fail(503, `Failed to remove minutes file: ${updateErr.message}`);
+
+    res.json({ success: true, data: formatMeeting(updated) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+router.delete('/:id/minutes', deleteMinutesHandler);
+router.delete('/meetings/:id/minutes', deleteMinutesHandler);
 
 // ----------------------------------------------------------------------------
 // PATCH /api/scheduling/:id/status / PATCH /api/scheduling/meetings/:id/status - Update meeting status
