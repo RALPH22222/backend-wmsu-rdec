@@ -5,9 +5,6 @@ const errorHandler = require('./middlewares/error/errorHandler');
 
 const app = express();
 
-// Serve static uploads
-app.use('/uploads', express.static(path.join(__dirname, '../public/uploads')));
-
 // CORS middleware
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
@@ -19,6 +16,9 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// Generated memo previews are fetched as text by the frontend, so uploads need CORS headers too.
+app.use('/uploads', express.static(path.join(__dirname, '../public/uploads')));
 
 // Standard middlewares
 // A 15 MB memo expands to roughly 20 MB when encoded as a data URL in JSON.

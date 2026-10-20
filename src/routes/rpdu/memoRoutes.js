@@ -6,6 +6,8 @@ const multer = require('multer');
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
 const { requireRole } = require('../../middlewares/auth/requireRole');
 const supabase = require('../../config/supabase');
+const { INTERNAL_MEMO_TEMPLATES, generateInternalMemo, renderInternalMemoDocx, DOCX_MIME } = require('../../services/internalMemo');
+const { manilaDate } = require('../../services/actionSheetDocx');
 
 const router = express.Router();
 
@@ -15,20 +17,17 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-// In-memory fallback if Supabase table is not yet migrated
-const memoryMemos = [];
-
 // Multer memory storage for uploaded memos (buffers uploaded directly to Supabase Storage)
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 }, // 25 MB
   fileFilter: (req, file, cb) => {
-    const allowed = ['.pdf', '.doc', '.docx', '.png', '.jpg', '.jpeg'];
+    const allowed = ['.pdf'];
     const ext = path.extname(file.originalname || '').toLowerCase();
     if (allowed.includes(ext)) {
       cb(null, true);
     } else {
-      cb(new Error('Invalid file format. Only PDF, Word documents, and images are permitted.'));
+      cb(Object.assign(new Error('Invalid file format. Only PDF memorandums are permitted.'), { status: 400 }));
     }
   },
 });
@@ -71,54 +70,150 @@ async function uploadMemoFile(file) {
   }
 
   // Fallback: write to local disk
-  const localFilename = `${cleanBase}-${Date.now()}${ext}`;
+  const localFilename = safeFilename;
   const localFilePath = path.join(UPLOADS_DIR, localFilename);
   fs.writeFileSync(localFilePath, file.buffer);
   return `/uploads/memos/${localFilename}`;
 }
 
+async function removeMemoFile(fileUrl) {
+  try {
+    if (fileUrl.startsWith('/uploads/memos/')) {
+      const filePath = path.join(UPLOADS_DIR, path.basename(fileUrl));
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } else {
+      const match = fileUrl.match(/proposals\/(memorandums\/[^?]+)/);
+      if (match) {
+        const { error } = await (supabase.admin || supabase).storage.from('proposals').remove([decodeURIComponent(match[1])]);
+        if (error) throw error;
+      }
+    }
+  } catch (error) {
+    console.warn('Could not remove memo file:', error.message);
+  }
+}
+
 // Require authentication for all memo routes
 router.use(requireAuth);
+
+const memoRoles = requireRole('RPDU', 'ADMIN', 'PROPONENT');
+const staffRoles = requireRole('RPDU', 'ADMIN');
+const first = (value) => Array.isArray(value) ? value[0] : value;
+const PROJECT_SELECT = `
+  id, title, call_id, proponent_id, proposed_budget,
+  users:proponent_id (first_name, last_name, college_department, departments:department_id (name)),
+  preliminary_screenings!inner (decision),
+  detailed_proposals (
+    budget_allocations (total_approved_amount, is_approved, budget_line_items (category, description, amount)),
+    project_implementations (inception_meeting_date)
+  )
+`;
+const projectDetails = (row) => {
+  const user = first(row.users) || {};
+  const detailed = first(row.detailed_proposals);
+  const allocation = first(detailed?.budget_allocations);
+  return {
+    id: row.id,
+    title: row.title,
+    callId: row.call_id,
+    proponentId: row.proponent_id,
+    proponentName: `${user.first_name || ''} ${user.last_name || ''}`.trim() || 'Study Leader',
+    department: first(user.departments)?.name || user.college_department || '',
+    proposedBudget: row.proposed_budget,
+    requestedBudget: allocation?.total_approved_amount ?? row.proposed_budget,
+    approvedBudget: allocation?.is_approved ? allocation.total_approved_amount : null,
+    budgetLineItems: (allocation?.budget_line_items || []).flatMap((item) => {
+      let details;
+      try { details = JSON.parse(item.description); } catch { /* Legacy line items contain plain text. */ }
+      // The budget workspace stores metadata/reviews and unused zero-value rows alongside expenditures.
+      if (details?.type === 'METADATA' || details?.type === 'REVIEW' || Number(item.amount) === 0) return [];
+      return [{ category: item.category, description: details?.description || item.description, amount: item.amount }];
+    }),
+    inceptionMeetingDate: first(detailed?.project_implementations)?.inception_meeting_date || null,
+  };
+};
+
+router.get('/templates', staffRoles, (req, res) => {
+  res.json({ success: true, data: INTERNAL_MEMO_TEMPLATES });
+});
+
+async function loadProject(db, conceptProposalId) {
+  if (typeof conceptProposalId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(conceptProposalId)) {
+    throw Object.assign(new Error('Select a qualified proposed research project.'), { status: 400 });
+  }
+  const { data, error } = await db.from('concept_proposals').select(PROJECT_SELECT)
+    .eq('id', conceptProposalId).eq('preliminary_screenings.decision', 'PASS').maybeSingle();
+  if (error) throw error;
+  if (!data) throw Object.assign(new Error('Qualified research project not found.'), { status: 404 });
+  return data;
+}
+
+async function buildMemo(req) {
+  const { templateId, conceptProposalId, fields } = req.body || {};
+  const proposal = await loadProject(req.db, conceptProposalId);
+  return { memo: generateInternalMemo({ templateId, project: projectDetails(proposal), fields }), proposal };
+}
+
+router.post('/generate', staffRoles, async (req, res, next) => {
+  try {
+    const { memo } = await buildMemo(req);
+    res.json({ success: true, data: { templateId: memo.templateId, step: memo.step, subject: memo.subject, html: memo.html, fileName: memo.fileName } });
+  } catch (error) { next(error); }
+});
+
+router.post('/generate/docx', staffRoles, async (req, res, next) => {
+  try {
+    const { memo } = await buildMemo(req);
+    const buffer = await renderInternalMemoDocx(memo);
+    res.type(DOCX_MIME).attachment(memo.fileName).send(buffer);
+  } catch (error) { next(error); }
+});
+
+router.post('/generate/save', staffRoles, async (req, res, next) => {
+  let fileUrl;
+  try {
+    const { memo, proposal } = await buildMemo(req);
+    const fileName = memo.fileName.replace(/\.docx$/, '.html');
+    const buffer = Buffer.from(memo.html, 'utf8');
+    fileUrl = await uploadMemoFile({ originalname: fileName, mimetype: 'text/html; charset=utf-8', buffer });
+    const { data, error } = await req.db.from('memorandums').insert({
+      id: crypto.randomUUID(), memo_subject: memo.subject, concept_proposal_id: proposal.id,
+      file_url: fileUrl, file_name: fileName, file_size: buffer.length,
+      date_issued: req.body.fields.dateIssued, uploaded_by: req.user.id,
+      created_at: new Date().toISOString(),
+    }).select().single();
+    if (error) throw error;
+    if (!data) throw new Error('The memorandum was not saved.');
+    res.status(201).json({ success: true, data: normalizeMemo({ ...data, concept_proposals: proposal }) });
+  } catch (error) {
+    if (fileUrl) await removeMemoFile(fileUrl);
+    next(error);
+  }
+});
 
 /**
  * GET /api/memos/recipients
  * Fetch qualified concept proposals and research calls for memo distribution
  */
-router.get('/recipients', async (req, res) => {
+router.get('/recipients', staffRoles, async (req, res) => {
   try {
-    const client = supabase.admin || supabase;
+    const client = req.db;
     
     // Fetch calls
-    const { data: calls } = await client
+    const { data: calls, error: callsError } = await client
       .from('call_for_proposals')
-      .select('id, title, fiscal_year, status')
+      .select('id, title, status')
       .order('created_at', { ascending: false });
 
     // Fetch concept proposals that passed preliminary screening
-    const { data: passedConcepts } = await client
+    if (callsError) throw callsError;
+    const { data: passedConcepts, error: conceptsError } = await client
       .from('concept_proposals')
-      .select(`
-        id,
-        title,
-        call_id,
-        proponent_id,
-        users:proponent_id (id, first_name, last_name, email, college_department),
-        preliminary_screenings!inner (decision)
-      `)
+      .select(PROJECT_SELECT)
       .eq('preliminary_screenings.decision', 'PASS');
 
-    const formattedConcepts = (passedConcepts || []).map((c) => {
-      const user = c.users || {};
-      const name = `${user.first_name || ''} ${user.last_name || ''}`.trim() || 'Study Leader';
-      return {
-        id: c.id,
-        title: c.title,
-        callId: c.call_id,
-        proponentId: c.proponent_id,
-        proponentName: name,
-        department: user.college_department || '',
-      };
-    });
+    if (conceptsError) throw conceptsError;
+    const formattedConcepts = (passedConcepts || []).map(projectDetails);
 
     res.json({
       success: true,
@@ -126,7 +221,6 @@ router.get('/recipients', async (req, res) => {
         calls: (calls || []).map((call) => ({
           id: call.id,
           title: call.title,
-          fiscalYear: call.fiscal_year,
           status: call.status,
         })),
         proposals: formattedConcepts,
@@ -134,13 +228,7 @@ router.get('/recipients', async (req, res) => {
     });
   } catch (err) {
     console.error('Error fetching memo recipients:', err);
-    res.json({
-      success: true,
-      data: {
-        calls: [],
-        proposals: [],
-      },
-    });
+    res.status(500).json({ success: false, message: 'Unable to load qualified research projects.' });
   }
 });
 
@@ -148,8 +236,8 @@ router.get('/recipients', async (req, res) => {
  * Normalizes a database row or memory object into uniform Memo format
  */
 const normalizeMemo = (row) => {
-  const proposal = row.concept_proposals;
-  const user = proposal?.users;
+  const proposal = first(row.concept_proposals);
+  const user = first(proposal?.users);
   const proponentName = user
     ? `${user.first_name || ''} ${user.last_name || ''}`.trim()
     : (row.proponent_name || row.proponentName || 'Study Leader');
@@ -161,10 +249,11 @@ const normalizeMemo = (row) => {
     conceptProposalId: row.concept_proposal_id || row.conceptProposalId || null,
     projectTitle,
     proponentName,
+    proponentDepartment: first(user?.departments)?.name || user?.college_department || '',
     fileUrl: row.file_url || row.fileUrl || '',
     fileName: row.file_name || row.fileName || 'memo.pdf',
     fileSize: Number(row.file_size || row.fileSize || 0),
-    dateIssued: row.date_issued || row.dateIssued || new Date().toISOString().split('T')[0],
+    dateIssued: row.date_issued || row.dateIssued || manilaDate(),
     uploadedBy: row.uploaded_by || row.uploadedBy || null,
     createdAt: row.created_at || row.createdAt || new Date().toISOString(),
   };
@@ -174,34 +263,13 @@ const normalizeMemo = (row) => {
  * GET /api/memos
  * List all memos (filtered for proponents, all for RPDU/Admin)
  */
-router.get('/', async (req, res) => {
+router.get('/', memoRoles, async (req, res) => {
   try {
     const userId = req.user?.id;
-    const client = supabase.admin || supabase;
+    const client = req.db;
+    const userRole = req.role;
 
-    // Resolve user's actual role from database
-    let userRole = req.user?.user_metadata?.role || req.user?.app_metadata?.role;
-    if (userId) {
-      try {
-        const { data: dbUser } = await client
-          .from('users')
-          .select('role')
-          .eq('id', userId)
-          .maybeSingle();
-        if (dbUser?.role) {
-          userRole = dbUser.role;
-        }
-      } catch (roleErr) {
-        console.warn('Could not query user role:', roleErr.message);
-      }
-    }
-
-    let rawMemos = [];
-    let isDb = false;
-
-    // Attempt to read from Supabase 'memorandums' table joining concept_proposals
-    try {
-      const { data, error } = await client
+    const { data, error } = await client
         .from('memorandums')
         .select(`
           *,
@@ -211,56 +279,31 @@ router.get('/', async (req, res) => {
             users:proponent_id (
               first_name,
               last_name,
-              college_department
+              college_department,
+              departments:department_id (name)
             )
           )
         `)
         .order('created_at', { ascending: false });
 
-      if (!error && Array.isArray(data)) {
-        rawMemos = data.map(normalizeMemo);
-        isDb = true;
-      }
-    } catch {
-      // Table does not exist yet; fall back to memory
-    }
-
-    if (!isDb) {
-      rawMemos = memoryMemos.map(normalizeMemo);
-    }
+    if (error) throw error;
+    const rawMemos = (data || []).map(normalizeMemo);
 
     if (userRole === 'RPDU' || userRole === 'ADMIN') {
       return res.json({ success: true, data: rawMemos });
     }
 
     // For proponents: find which concept proposals belong to this user
-    let userConceptIds = [];
-    if (userId) {
-      try {
-        const { data: myConcepts } = await client
+    const { data: myConcepts, error: conceptsError } = await client
           .from('concept_proposals')
           .select('id')
           .eq('proponent_id', userId);
 
-        if (myConcepts) {
-          userConceptIds = myConcepts.map((c) => String(c.id));
-        }
-      } catch (err) {
-        console.warn('Could not query proponent concept proposals for memo filtering:', err.message);
-      }
-    }
+    if (conceptsError) throw conceptsError;
+    const userConceptIds = (myConcepts || []).map((c) => String(c.id));
 
     // Filter memos visible to this proponent
-    const visibleMemos = rawMemos.filter((m) => {
-      // General advisory without specific proposal attached
-      if (!m.conceptProposalId || m.targetScope === 'ALL_PASSED') return true;
-      // Targeted memo for this proponent's proposal
-      if (userConceptIds.includes(String(m.conceptProposalId))) return true;
-      if (Array.isArray(m.targetConceptIds) && m.targetConceptIds.some((id) => userConceptIds.includes(String(id)))) {
-        return true;
-      }
-      return false;
-    });
+    const visibleMemos = rawMemos.filter((memo) => !memo.conceptProposalId || userConceptIds.includes(String(memo.conceptProposalId)));
 
     res.json({ success: true, data: visibleMemos });
   } catch (err) {
@@ -273,38 +316,38 @@ router.get('/', async (req, res) => {
  * GET /api/memos/:id
  * Retrieve a single memorandum by ID
  */
-router.get('/:id', async (req, res) => {
+router.get('/:id', memoRoles, async (req, res) => {
   try {
     const { id } = req.params;
-    const client = supabase.admin || supabase;
-
-    try {
-      const { data, error } = await client
+    const client = req.db;
+    const { data: found, error } = await client
         .from('memorandums')
         .select(`
           *,
           concept_proposals (
             id,
             title,
+            proponent_id,
             users:proponent_id (
               first_name,
               last_name,
-              college_department
+              college_department,
+              departments:department_id (name)
             )
           )
         `)
         .eq('id', id)
         .maybeSingle();
 
-      if (!error && data) {
-        return res.json({ success: true, data: normalizeMemo(data) });
-      }
-    } catch {
-      // Table does not exist yet; fall back to memory
-    }
-
-    const found = memoryMemos.find((m) => m.id === id);
+    if (error) throw error;
     if (found) {
+      const normalized = normalizeMemo(found);
+      if (req.role === 'PROPONENT' && normalized.conceptProposalId) {
+        const { data: owned, error } = await client.from('concept_proposals').select('id')
+          .eq('id', normalized.conceptProposalId).eq('proponent_id', req.user.id).maybeSingle();
+        if (error) throw error;
+        if (!owned) return res.status(404).json({ success: false, message: 'Memorandum not found.' });
+      }
       return res.json({ success: true, data: normalizeMemo(found) });
     }
 
@@ -319,86 +362,64 @@ router.get('/:id', async (req, res) => {
  * POST /api/memos
  * Upload and dispatch a memo (RPDU & Admin only)
  */
-router.post('/', requireRole('RPDU', 'ADMIN'), upload.single('memo_file'), async (req, res) => {
+router.post('/', staffRoles, upload.single('memo_file'), async (req, res, next) => {
+  let fileUrl;
   try {
     const {
       memoSubject,
       memoType,
       conceptProposalId,
-      projectTitle,
-      proponentName,
-      proponentDepartment,
-      description,
-      memoNumber,
       dateIssued,
-      issuedBy,
     } = req.body;
 
-    const finalSubject = (memoSubject && memoSubject.trim()) || (memoType && memoType.trim()) || 'Memorandum';
-
-    let fileUrl = '';
-    let fileName = '';
-    let fileSize = 0;
-    let fileType = 'application/pdf';
-
-    if (req.file) {
-      fileName = req.file.originalname;
-      fileSize = req.file.size;
-      fileType = req.file.mimetype;
-      fileUrl = await uploadMemoFile(req.file);
-    } else {
-      return res.status(400).json({ success: false, message: 'Please select a memo file to upload.' });
+    const subject = memoSubject || memoType || 'Memorandum';
+    if (typeof subject !== 'string' || !subject.trim()) {
+      return res.status(400).json({ success: false, message: 'A memorandum subject is required.' });
     }
+    if (dateIssued && (typeof dateIssued !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateIssued) || Number.isNaN(Date.parse(dateIssued)) || new Date(dateIssued).toISOString().slice(0, 10) !== dateIssued)) {
+      return res.status(400).json({ success: false, message: 'Use a valid memorandum issue date (YYYY-MM-DD).' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Please select a PDF memorandum to upload.' });
+    }
+    if (req.file.mimetype !== 'application/pdf' || req.file.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      return res.status(400).json({ success: false, message: 'The memorandum must be a valid PDF file.' });
+    }
+    const proposal = conceptProposalId ? await loadProject(req.db, conceptProposalId) : null;
+    fileUrl = await uploadMemoFile(req.file);
 
-    const currentYear = new Date().getFullYear();
-    const randomNum = Math.floor(100 + Math.random() * 900);
-    const finalMemoNumber = (memoNumber && memoNumber.trim()) || `WMSU-RPDU-MEMO-${currentYear}-${randomNum}`;
-
-    const client = supabase.admin || supabase;
+    const client = req.db;
     const memoUuid = crypto.randomUUID();
 
     const dbPayload = {
       id: memoUuid,
-      memo_subject: finalSubject,
+      memo_subject: subject.trim(),
       concept_proposal_id: conceptProposalId || null,
       file_url: fileUrl,
-      file_name: fileName,
-      file_size: fileSize,
-      date_issued: dateIssued || new Date().toISOString().split('T')[0],
+      file_name: req.file.originalname,
+      file_size: req.file.size,
+      date_issued: dateIssued || manilaDate(),
       uploaded_by: req.user?.id || null,
       created_at: new Date().toISOString(),
     };
 
-    let insertedMemo = null;
-
-    // Try inserting into Supabase 'memorandums' table
-    try {
-      const { data, error } = await client
+    const { data, error } = await client
         .from('memorandums')
         .insert(dbPayload)
         .select()
         .single();
 
-      if (!error && data) {
-        insertedMemo = normalizeMemo(data);
-      }
-    } catch {
-      // Table does not exist yet; fall back to memory
-    }
-
-    if (!insertedMemo) {
-      insertedMemo = normalizeMemo(dbPayload);
-      memoryMemos.unshift(insertedMemo);
-    }
+    if (error) throw error;
+    if (!data) throw new Error('The memorandum was not saved.');
 
     res.status(201).json({
       success: true,
       message: 'Memorandum uploaded and dispatched to proponent successfully.',
-      data: insertedMemo,
+      data: normalizeMemo({ ...data, concept_proposals: proposal }),
     });
   } catch (err) {
-    console.error('Error in POST /api/memos:', err);
-    res.status(500).json({ success: false, message: err.message || 'Failed to upload memorandum.' });
+    if (fileUrl) await removeMemoFile(fileUrl);
+    next(err);
   }
 });
 
@@ -406,62 +427,24 @@ router.post('/', requireRole('RPDU', 'ADMIN'), upload.single('memo_file'), async
  * DELETE /api/memos/:id
  * Delete / recall a memo (RPDU & Admin only)
  */
-router.delete('/:id', requireRole('RPDU', 'ADMIN'), async (req, res) => {
+router.delete('/:id', staffRoles, async (req, res) => {
   try {
     const { id } = req.params;
-    const client = supabase.admin || supabase;
-
-    let deletedMemo = null;
-
-    // Try deleting from Supabase
-    try {
-      const { data, error } = await client
+    const client = req.db;
+    const { data, error } = await client
         .from('memorandums')
         .delete()
         .eq('id', id)
         .select()
         .maybeSingle();
 
-      if (!error && data) {
-        deletedMemo = normalizeMemo(data);
-      }
-    } catch {
-      // Table does not exist
-    }
-
-    // Also remove from memory if present
-    const memoryIdx = memoryMemos.findIndex((m) => m.id === id);
-    if (memoryIdx !== -1) {
-      const [removed] = memoryMemos.splice(memoryIdx, 1);
-      if (!deletedMemo) deletedMemo = removed;
-    }
-
-    if (!deletedMemo) {
+    if (error) throw error;
+    if (!data) {
       return res.status(404).json({ success: false, message: 'Memorandum not found.' });
     }
+    const deletedMemo = normalizeMemo(data);
 
-    // Remove file if local or cloud
-    if (deletedMemo.fileUrl) {
-      if (deletedMemo.fileUrl.startsWith('/uploads/memos/')) {
-        const filePath = path.join(UPLOADS_DIR, path.basename(deletedMemo.fileUrl));
-        if (fs.existsSync(filePath)) {
-          try {
-            fs.unlinkSync(filePath);
-          } catch (unlinkErr) {
-            console.warn('Could not remove file for deleted memo:', unlinkErr.message);
-          }
-        }
-      } else if (deletedMemo.fileUrl.includes('/proposals/')) {
-        try {
-          const match = deletedMemo.fileUrl.match(/proposals\/(memorandums\/[^?]+)/);
-          if (match && match[1]) {
-            await client.storage.from('proposals').remove([decodeURIComponent(match[1])]);
-          }
-        } catch (removeErr) {
-          console.warn('Could not remove cloud storage file for deleted memo:', removeErr.message);
-        }
-      }
-    }
+    if (deletedMemo.fileUrl) await removeMemoFile(deletedMemo.fileUrl);
 
     res.json({
       success: true,

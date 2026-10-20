@@ -76,7 +76,15 @@ SUPABASE_ANON_KEY=your-supabase-anon-key
 SUPABASE_SERVICE_ROLE_KEY=your-server-only-service-role-key
 ```
 
-`SUPABASE_SERVICE_ROLE_KEY` bypasses Row Level Security and is used only by the `/api/pipeline` routes; it must never reach the frontend (no `VITE_` variable, no client bundle). Without it the pipeline routes answer 503.
+`SUPABASE_SERVICE_ROLE_KEY` bypasses Row Level Security and is used by backend routes, including pipeline and memorandums; it must never reach the frontend (no `VITE_` variable, no client bundle). Protected role routes answer 503 without it.
+
+### Memorandums migration
+
+Apply [`sql/memorandums.sql`](sql/memorandums.sql) in the Supabase SQL editor before saving, listing, uploading, or recalling portal memorandums. The migration is safe to rerun when the table already exists. Run only that migration file, not the full root `schema.sql`; the schema file records the expected database structure.
+
+Generated previews and Word downloads work without this migration. Saving a generated memorandum requires the `memorandums` table; a persistence failure reports an error instead of claiming the memo was dispatched.
+
+The table has Row Level Security enabled and grants only `SELECT`, `INSERT`, and `DELETE` to the backend `service_role`. Browser roles have no direct access. The memo API checks the current database role, restricts writes to RPDU/Admin, and allows proponents to read only memos for their own proposals and general advisories.
 
 ---
 
