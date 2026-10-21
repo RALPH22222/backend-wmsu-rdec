@@ -32,10 +32,14 @@ const fieldsMiddleware = (fields) => (req, res, next) => {
 };
 
 const uploadDetailedProposal = fieldsMiddleware([{ name: 'detailed_file', maxCount: 1 }]);
+const uploadExternalFundingRequest = fieldsMiddleware([
+  { name: 'request_form_file', maxCount: 1 },
+  { name: 'approval_letter_file', maxCount: 1 },
+]);
 // Revision = revised manuscript + accomplished Proposal Action Sheet (FR-007.00) + Revision History (FR-009.01).
 const uploadRevision = fieldsMiddleware([{ name: 'revised_file', maxCount: 1 }, { name: 'action_sheet_file', maxCount: 1 }, { name: 'revision_history_file', maxCount: 1 }]);
 const uploadReviewSubmission = fieldsMiddleware([{ name: 'assessment_file', maxCount: 1 }, { name: 'action_sheet_file', maxCount: 1 }]);
 // AIHR Result Summary (FR-003.00) uploaded by RPDU with the offline verdict.
 const uploadAihrScoresheet = fieldsMiddleware([{ name: 'scoresheet_file', maxCount: 1 }]);
 
-module.exports = { uploadDetailedProposal, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, MAX_FILE_SIZE };
+module.exports = { uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, MAX_FILE_SIZE };

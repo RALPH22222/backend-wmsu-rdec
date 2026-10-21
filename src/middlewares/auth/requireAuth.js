@@ -19,10 +19,7 @@ const getScopedSupabase = (token) => {
   });
 };
 
-/**
- * Middleware to authenticate requests using Supabase Bearer token
- */
-const requireAuth = async (req, res, next) => {
+const createAuthMiddleware = ({ enforceCallWindow = true } = {}) => async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -53,13 +50,15 @@ const requireAuth = async (req, res, next) => {
     req.user = user;
     req.accessToken = token;
     req.scopedSupabase = getScopedSupabase(token);
-    req.portalAccess = await getPortalAccess(supabase.admin || req.scopedSupabase, user.id);
-    if (!req.portalAccess.allowed) {
-      return res.status(403).json({
-        success: false,
-        code: 'CALL_WINDOW_ACCESS_DENIED',
-        message: 'Sign-in is available to eligible proponents during an open call, or to proponents with an existing submission in a closed window.',
-      });
+    if (enforceCallWindow) {
+      req.portalAccess = await getPortalAccess(supabase.admin || req.scopedSupabase, user.id);
+      if (!req.portalAccess.allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'CALL_WINDOW_ACCESS_DENIED',
+          message: 'Sign-in is available to eligible proponents during an open call, or to proponents with an existing submission in a closed window.',
+        });
+      }
     }
     next();
   } catch (err) {
@@ -70,6 +69,10 @@ const requireAuth = async (req, res, next) => {
     });
   }
 };
+
+/** Standard portal auth also checks call-window access. External funding requests use account auth only. */
+const requireAuth = createAuthMiddleware();
+const requireAuthWithoutCallWindow = createAuthMiddleware({ enforceCallWindow: false });
 
 /**
  * Optional authentication middleware: attaches req.scopedSupabase if Bearer token present, but does not block if absent.
@@ -96,6 +99,7 @@ const optionalAuth = async (req, res, next) => {
 
 module.exports = {
   requireAuth,
+  requireAuthWithoutCallWindow,
   optionalAuth,
   getScopedSupabase
 };

@@ -1,13 +1,29 @@
 const express = require('express');
-const { requireAuth } = require('../../middlewares/auth/requireAuth');
+const { requireAuth, requireAuthWithoutCallWindow } = require('../../middlewares/auth/requireAuth');
 const { requireRole } = require('../../middlewares/auth/requireRole');
 const queries = require('../../services/pipelineQueries');
 const actions = require('../../services/pipelineActions');
 const { parseRound } = require('../../services/pipelineRules');
+const { listReceivedExternalFundingRequests, getExternalFundingDocumentUrl } = require('../../services/externalFundingQueries');
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const badId = (res, what = 'ID') => res.status(400).json({ success: false, message: `Invalid ${what}.` });
+
+const externalFundingStaffOnly = [requireAuthWithoutCallWindow, requireRole('RPDU', 'ADMIN')];
+
+router.get('/external-funding-requests/received', ...externalFundingStaffOnly, async (req, res, next) => {
+  try {
+    res.json({ success: true, data: await listReceivedExternalFundingRequests(req.db) });
+  } catch (error) { next(error); }
+});
+
+router.get('/external-funding-requests/:id/documents/:kind', ...externalFundingStaffOnly, async (req, res, next) => {
+  try {
+    const url = await getExternalFundingDocumentUrl(req.db, req.params.id, req.params.kind);
+    res.json({ success: true, data: { url } });
+  } catch (error) { next(error); }
+});
 
 router.use(requireAuth, requireRole('RPDU', 'ADMIN'));
 

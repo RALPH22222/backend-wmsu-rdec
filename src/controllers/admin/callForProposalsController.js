@@ -39,7 +39,6 @@ const formatCall = (row) => {
     endTime: row.end_date ? localTime(row.end_date) : '17:00',
     ...getCallWindow(row),
     memo: memoVal,
-    memoAttachment: memoVal,
     memoFileUrl: row.memo_file_url || null,
     description: row.description || '',
     maxBudgetPerProject: 500000,

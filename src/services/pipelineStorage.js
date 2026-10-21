@@ -30,4 +30,11 @@ const storeReviewFile = (db, reviewId, round, kind, file) =>
 const storeConceptFile = (db, conceptId, kind, file) =>
   storeFile(db, 'proposals', `concepts/${conceptId}/${kind}-${randomUUID()}${extensionOf(file)}`, file);
 
-module.exports = { storeProposalFile, storeReviewFile, storeConceptFile, SIGNED_URL_TTL_SECONDS };
+const storeExternalFundingFile = async (db, requestId, kind, file) => {
+  const objectPath = `external-funding/${requestId}/${kind}-${randomUUID()}${extensionOf(file)}`;
+  const { error } = await db.storage.from('proposals').upload(objectPath, file.buffer, { contentType: file.mimetype, upsert: false });
+  if (error) throw fail(503, `Storage upload failed: ${error.message}`);
+  return objectPath;
+};
+
+module.exports = { storeProposalFile, storeReviewFile, storeConceptFile, storeExternalFundingFile, SIGNED_URL_TTL_SECONDS };
