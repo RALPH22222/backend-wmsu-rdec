@@ -1,6 +1,7 @@
 const rules = require('./pipelineRules');
 const aihrRules = require('./aihrRules');
 const { CODES } = require('./letterTemplates');
+const { listEvaluatorProfiles, toEvaluatorProfile } = require('./evaluatorProfiles');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -47,15 +48,20 @@ const listProposalGraphs = async (db, { ids, proponentId } = {}) => {
 };
 
 const listEvaluators = async (db) => {
-  const [people, reviews] = await Promise.all([
+  const [people, reviews, profiles] = await Promise.all([
     run(db.from('users').select('id, first_name, middle_name, last_name, suffix, email, college_department, departments:department_id(name)').eq('role', 'EVALUATOR').order('last_name'), 'evaluators'),
     run(db.from('technical_reviews').select('evaluator_id, proposal:detailed_proposals!technical_reviews_detailed_proposal_id_fkey(status)'), 'evaluator load'),
+    listEvaluatorProfiles(db),
   ]);
   const load = new Map();
   for (const review of reviews || []) {
     if (!rules.isClosed(one(review.proposal)?.status)) load.set(review.evaluator_id, (load.get(review.evaluator_id) || 0) + 1);
   }
-  return (people || []).map((person) => ({ id: person.id, name: fullName(person), email: person.email, department: departmentOf(person), activeLoad: load.get(person.id) || 0 }));
+  const byEvaluator = new Map(profiles.map((profile) => [profile.user_id, profile]));
+  return (people || []).map((person) => ({
+    id: person.id, name: fullName(person), email: person.email, department: departmentOf(person), activeLoad: load.get(person.id) || 0,
+    ...toEvaluatorProfile(byEvaluator.get(person.id)),
+  }));
 };
 
 const listMyReviewIds = async (db, userId) =>

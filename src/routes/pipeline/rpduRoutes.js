@@ -5,6 +5,7 @@ const queries = require('../../services/pipelineQueries');
 const actions = require('../../services/pipelineActions');
 const { parseRound } = require('../../services/pipelineRules');
 const { listReceivedExternalFundingRequests, getExternalFundingDocumentUrl } = require('../../services/externalFundingQueries');
+const { saveEvaluatorProfile } = require('../../services/evaluatorProfiles');
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -45,6 +46,13 @@ router.get('/proposals/:id', async (req, res, next) => {
 
 router.get('/evaluators', async (req, res, next) => {
   try { res.json({ success: true, data: await queries.listEvaluators(req.db) }); } catch (error) { next(error); }
+});
+
+router.put('/evaluators/:id/profile', async (req, res, next) => {
+  try {
+    const profile = await saveEvaluatorProfile(req.db, req.params.id, req.body);
+    res.json({ success: true, data: profile });
+  } catch (error) { next(error); }
 });
 
 router.post('/proposals/:id/reviews', async (req, res, next) => {
