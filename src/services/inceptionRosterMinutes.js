@@ -23,43 +23,10 @@ const LEGACY_MOCK_IDS = new Set([
 
 /**
  * Builds a default roll-call roster from an inception meeting's projects
- * (supporting multiple projects in a joint meeting) when no structured rollCall has been saved yet.
+ * (supporting multiple projects in a joint meeting) when no structured rollCall has been saved yet,
+ * and deduplicates attendees who belong to multiple projects.
  */
 const buildDefaultRollCall = (meeting = {}) => {
-  if (Array.isArray(meeting.rollCall) && meeting.rollCall.length > 0) {
-    const cleaned = meeting.rollCall
-      .filter((entry) => !LEGACY_MOCK_IDS.has(cleanStr(entry?.id)))
-      .map((entry, idx) => ({
-        id: cleanStr(entry.id) || `rc-${idx + 1}`,
-        name: cleanStr(entry.name) || cleanStr(entry.role) || `Participant ${idx + 1}`,
-        role: cleanStr(entry.role) || 'Study Leader',
-        affiliation: cleanStr(entry.affiliation) || '',
-        status: ATTENDANCE_STATUSES.includes(entry.status) ? entry.status : 'pending',
-        timeIn: cleanStr(entry.timeIn) || '',
-        remarks: cleanStr(entry.remarks) || '',
-        isCustom: Boolean(entry.isCustom),
-      }));
-    if (cleaned.length > 0) return cleaned;
-  }
-
-  const roster = [];
-  const seenKeys = new Set();
-  const addEntry = ({ id, name, role, affiliation, isCustom = false }) => {
-    const key = `${cleanStr(name).toLowerCase()}::${cleanStr(role).toLowerCase()}::${cleanStr(affiliation).toLowerCase()}`;
-    if (seenKeys.has(key)) return;
-    seenKeys.add(key);
-    roster.push({
-      id: id || `rc-${roster.length + 1}`,
-      name: cleanStr(name),
-      role: cleanStr(role),
-      affiliation: cleanStr(affiliation),
-      status: 'pending',
-      timeIn: '',
-      remarks: '',
-      isCustom,
-    });
-  };
-
   const projects = Array.isArray(meeting.projects) && meeting.projects.length > 0
     ? meeting.projects
     : (meeting.leadInvestigator || meeting.projectTitle
@@ -72,17 +39,150 @@ const buildDefaultRollCall = (meeting = {}) => {
           }]
         : []);
 
+  const leaderProjectMap = new Map();
+  projects.forEach((proj) => {
+    const leader = cleanStr(proj?.leadInvestigator);
+    if (!leader) return;
+    const key = leader.toLowerCase();
+    const title = cleanStr(proj?.projectTitle);
+    const college = cleanStr(proj?.studyLeaderCollege || proj?.studyLeaderDepartment);
+    const code = cleanStr(proj?.proposalCode);
+    if (!leaderProjectMap.has(key)) {
+      leaderProjectMap.set(key, {
+        name: leader,
+        college,
+        code,
+        titles: title ? [title] : [],
+      });
+    } else {
+      const existing = leaderProjectMap.get(key);
+      if (title && !existing.titles.includes(title)) {
+        existing.titles.push(title);
+      }
+      if (!existing.college && college) {
+        existing.college = college;
+      }
+    }
+  });
+
+  const getLeaderRoleLabel = (nameKey, fallbackTitle = '') => {
+    const info = leaderProjectMap.get(nameKey);
+    if (info) {
+      if (info.titles.length > 1) {
+        return `Study Leader (${info.titles.length} Projects)`;
+      }
+      if (info.titles.length === 1) {
+        return `Study Leader — ${info.titles[0]}`;
+      }
+    }
+    return fallbackTitle ? `Study Leader — ${fallbackTitle}` : 'Study Leader';
+  };
+
+  if (Array.isArray(meeting.rollCall) && meeting.rollCall.length > 0) {
+    const deduplicated = [];
+    const seenByName = new Map();
+
+    meeting.rollCall
+      .filter((entry) => !LEGACY_MOCK_IDS.has(cleanStr(entry?.id)))
+      .forEach((entry, idx) => {
+        const name = cleanStr(entry?.name) || cleanStr(entry?.role) || `Participant ${idx + 1}`;
+        const nameKey = name.toLowerCase();
+        const rawRole = cleanStr(entry?.role) || 'Study Leader';
+        const isStudyLeaderRole = rawRole.toLowerCase().startsWith('study leader');
+        const role = (!entry?.isCustom && isStudyLeaderRole && leaderProjectMap.has(nameKey))
+          ? getLeaderRoleLabel(nameKey)
+          : rawRole;
+        const affiliation = cleanStr(entry?.affiliation) || leaderProjectMap.get(nameKey)?.college || '';
+        const status = ATTENDANCE_STATUSES.includes(entry?.status) ? entry.status : 'pending';
+        let timeIn = status === 'present' ? cleanStr(entry?.timeIn) : '';
+        if (status === 'present' && timeIn === '01:30' && cleanStr(meeting.meetingTime) === '09:30') {
+          timeIn = '09:30';
+        }
+        const remarks = cleanStr(entry?.remarks);
+        const isCustom = Boolean(entry?.isCustom);
+
+        if (seenByName.has(nameKey)) {
+          const existingIdx = seenByName.get(nameKey);
+          const current = deduplicated[existingIdx];
+          if (current.status === 'pending' && status !== 'pending') {
+            current.status = status;
+          }
+          if (current.status === 'present' && !current.timeIn && timeIn) {
+            current.timeIn = timeIn;
+          }
+          if (!current.remarks && remarks) {
+            current.remarks = remarks;
+          }
+          if (!current.affiliation && affiliation) {
+            current.affiliation = affiliation;
+          }
+          if (isStudyLeaderRole && !leaderProjectMap.has(nameKey) && !current.role.includes('Projects')) {
+            current.role = 'Study Leader (Multiple Projects)';
+          }
+          return;
+        }
+
+        seenByName.set(nameKey, deduplicated.length);
+        deduplicated.push({
+          id: cleanStr(entry?.id) || `rc-${deduplicated.length + 1}`,
+          name,
+          role,
+          affiliation,
+          status,
+          timeIn,
+          remarks,
+          isCustom,
+        });
+      });
+
+    if (deduplicated.length > 0) return deduplicated;
+  }
+
+  const roster = [];
+  const seenNames = new Set();
+  const addEntry = ({ id, name, role, affiliation, isCustom = false }) => {
+    const cleanName = cleanStr(name);
+    if (!cleanName) return;
+    const nameKey = cleanName.toLowerCase();
+    if (seenNames.has(nameKey)) return;
+    seenNames.add(nameKey);
+    roster.push({
+      id: id || `rc-${roster.length + 1}`,
+      name: cleanName,
+      role: cleanStr(role) || 'Participant',
+      affiliation: cleanStr(affiliation),
+      status: 'pending',
+      timeIn: '',
+      remarks: '',
+      isCustom,
+    });
+  };
+
   projects.forEach((proj, idx) => {
-    const leader = cleanStr(proj.leadInvestigator);
-    const title = cleanStr(proj.projectTitle);
-    const college = cleanStr(proj.studyLeaderCollege || proj.studyLeaderDepartment);
+    const leader = cleanStr(proj?.leadInvestigator);
+    const title = cleanStr(proj?.projectTitle);
+    const college = cleanStr(proj?.studyLeaderCollege || proj?.studyLeaderDepartment);
     if (leader) {
+      const nameKey = leader.toLowerCase();
       addEntry({
         id: `rc-leader-${idx + 1}`,
         name: leader,
-        role: title ? `Study Leader — ${title}` : 'Study Leader',
-        affiliation: college || cleanStr(proj.proposalCode),
+        role: getLeaderRoleLabel(nameKey, title),
+        affiliation: college || cleanStr(proj?.proposalCode),
         isCustom: false,
+      });
+    }
+    if (Array.isArray(proj?.coResearchers)) {
+      proj.coResearchers.forEach((cr, cIdx) => {
+        if (cleanStr(cr?.name)) {
+          addEntry({
+            id: `rc-coresearcher-${idx + 1}-${cIdx + 1}`,
+            name: cleanStr(cr.name),
+            role: 'Co-Researcher',
+            affiliation: cleanStr(cr.college || cr.department || college),
+            isCustom: false,
+          });
+        }
       });
     }
   });
@@ -117,12 +217,15 @@ const validateRollCallInput = (rollCall) => {
   }
 
   const normalized = [];
+  const seenByName = new Map();
+
   rollCall.forEach((item, index) => {
     const name = cleanStr(item?.name);
     const role = cleanStr(item?.role) || 'Participant';
     const affiliation = cleanStr(item?.affiliation);
     const status = cleanStr(item?.status) || 'pending';
-    const timeIn = cleanStr(item?.timeIn);
+    const validStatus = ATTENDANCE_STATUSES.includes(status) ? status : 'pending';
+    const timeIn = validStatus === 'present' ? cleanStr(item?.timeIn) : '';
     const remarks = cleanStr(item?.remarks);
 
     if (!name) {
@@ -135,12 +238,35 @@ const validateRollCallInput = (rollCall) => {
       errors.push(`Row ${index + 1}: Remarks must not exceed ${MAX_REMARKS_LENGTH} characters.`);
     }
 
+    const nameKey = name.toLowerCase();
+    if (nameKey && seenByName.has(nameKey)) {
+      const existingIdx = seenByName.get(nameKey);
+      const current = normalized[existingIdx];
+      if (current.status === 'pending' && validStatus !== 'pending') {
+        current.status = validStatus;
+      }
+      if (current.status === 'present' && !current.timeIn && timeIn) {
+        current.timeIn = timeIn;
+      }
+      if (!current.remarks && remarks) {
+        current.remarks = remarks.slice(0, MAX_REMARKS_LENGTH);
+      }
+      if (!current.affiliation && affiliation) {
+        current.affiliation = affiliation;
+      }
+      return;
+    }
+
+    if (nameKey) {
+      seenByName.set(nameKey, normalized.length);
+    }
+
     normalized.push({
-      id: cleanStr(item?.id) || `rc-${index + 1}`,
+      id: cleanStr(item?.id) || `rc-${normalized.length + 1}`,
       name,
       role,
       affiliation,
-      status: ATTENDANCE_STATUSES.includes(status) ? status : 'pending',
+      status: validStatus,
       timeIn,
       remarks: remarks.slice(0, MAX_REMARKS_LENGTH),
       isCustom: Boolean(item?.isCustom),
@@ -198,8 +324,11 @@ const validateMinutesInput = ({ file, minutesPdf, existingMinutesPdf, resolution
 
   if (file) {
     const ext = path.extname(file.originalname || '').toLowerCase();
-    const mimeOk = !file.mimetype || ALLOWED_MINUTES_MIMES.includes(file.mimetype);
     const extOk = ALLOWED_MINUTES_EXTENSIONS.includes(ext);
+    const mimeOk =
+      !file.mimetype ||
+      ALLOWED_MINUTES_MIMES.includes(file.mimetype) ||
+      (extOk && (file.mimetype === 'application/octet-stream' || file.mimetype === 'application/x-zip-compressed'));
     if (!extOk || !mimeOk) {
       errors.push('Invalid minutes file format. Only PDF (.pdf) and Word documents (.doc, .docx) are allowed.');
     }

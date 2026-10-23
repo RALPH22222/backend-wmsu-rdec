@@ -35,6 +35,53 @@ test('buildDefaultRollCall seeds Study Leaders and Co-Researchers across multipl
   assert.equal(roster[2].name, 'Prof. Maria Theresa Santos');
 });
 
+test('buildDefaultRollCall deduplicates attendees who belong to multiple projects in a joint meeting', () => {
+  const jointMeeting = {
+    meetingTime: '09:30',
+    projects: [
+      {
+        leadInvestigator: 'James Wong',
+        studyLeaderCollege: 'College of Agriculture',
+        projectTitle: 'Community Water Quality Study',
+      },
+      {
+        leadInvestigator: 'James Wong',
+        studyLeaderCollege: 'College of Agriculture',
+        projectTitle: 'Smart Flood Monitoring for Zamboanga City',
+      },
+      {
+        leadInvestigator: 'Andre Cuyugan',
+        studyLeaderCollege: 'College of Nursing',
+        projectTitle: 'Low-cost Water Quality Sensors',
+      },
+    ],
+  };
+
+  const roster = buildDefaultRollCall(jointMeeting);
+  assert.equal(roster.length, 2);
+  assert.equal(roster[0].name, 'James Wong');
+  assert.equal(roster[0].role, 'Study Leader (2 Projects)');
+  assert.equal(roster[0].affiliation, 'College of Agriculture');
+  assert.equal(roster[1].name, 'Andre Cuyugan');
+  assert.equal(roster[1].role, 'Study Leader — Low-cost Water Quality Sensors');
+  assert.equal(roster[1].affiliation, 'College of Nursing');
+});
+
+test('validateRollCallInput only records timeIn for Present attendees and deduplicates duplicate names', () => {
+  const input = [
+    { id: 'rc-1', name: 'James Wong', role: 'Study Leader', status: 'present', timeIn: '09:30' },
+    { id: 'rc-2', name: 'James Wong', role: 'Study Leader', status: 'present', timeIn: '09:30' },
+    { id: 'rc-3', name: 'Andre Cuyugan', role: 'Study Leader', status: 'excused', timeIn: '09:30', remarks: 'Official travel' },
+    { id: 'rc-4', name: 'Prof. Santos', role: 'Co-Researcher', status: 'absent', timeIn: '09:30' },
+  ];
+  const result = validateRollCallInput(input);
+  assert.equal(result.ok, true);
+  assert.equal(result.rollCall.length, 3);
+  assert.equal(result.rollCall[0].timeIn, '09:30');
+  assert.equal(result.rollCall[1].timeIn, '');
+  assert.equal(result.rollCall[2].timeIn, '');
+});
+
 test('validateRollCallInput validates entries and summarizeRollCall tallies attendance statuses', () => {
   const emptyCheck = validateRollCallInput([]);
   assert.equal(emptyCheck.ok, false);

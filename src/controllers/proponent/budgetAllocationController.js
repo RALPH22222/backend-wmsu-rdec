@@ -313,7 +313,10 @@ const submitBudgetAllocation = async (req, res) => {
         projectDuration: metadata.projectDuration || '1 Year',
         studyLeader: metadata.studyLeader || '',
         coResearchers: Array.isArray(metadata.coResearchers) ? metadata.coResearchers : [],
-        projectStaff: metadata.projectStaff || '',
+        projectStaff: Array.isArray(metadata.projectStaff)
+          ? metadata.projectStaff
+          : (typeof metadata.projectStaff === 'string' && metadata.projectStaff.trim() ? [metadata.projectStaff.trim()] : []),
+        compensationType: metadata.compensationType || 'Honoraria',
         implementingDepartment: metadata.implementingDepartment || '',
         title: metadata.title || '',
       }),
@@ -427,7 +430,10 @@ const getBudgetAllocationByProposal = async (req, res) => {
             projectDuration: parsed.projectDuration || '1 Year',
             studyLeader: parsed.studyLeader || '',
             coResearchers: parsed.coResearchers || [],
-            projectStaff: parsed.projectStaff || '',
+            projectStaff: Array.isArray(parsed.projectStaff)
+              ? parsed.projectStaff
+              : (typeof parsed.projectStaff === 'string' && parsed.projectStaff.trim() ? [parsed.projectStaff.trim()] : []),
+            compensationType: parsed.compensationType || 'Honoraria',
             implementingDepartment: parsed.implementingDepartment || '',
             title: parsed.title || '',
           };

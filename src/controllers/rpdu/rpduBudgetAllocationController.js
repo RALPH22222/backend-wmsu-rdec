@@ -94,7 +94,10 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
               projectDuration: parsed.projectDuration || '1 Year',
               studyLeader: parsed.studyLeader || '',
               coResearchers: Array.isArray(parsed.coResearchers) ? parsed.coResearchers : [],
-              projectStaff: parsed.projectStaff || '',
+              projectStaff: Array.isArray(parsed.projectStaff)
+                ? parsed.projectStaff
+                : (typeof parsed.projectStaff === 'string' && parsed.projectStaff.trim() ? [parsed.projectStaff.trim()] : []),
+              compensationType: parsed.compensationType || 'Honoraria',
               implementingDepartment: parsed.implementingDepartment || '',
               title: parsed.title || '',
             };
