@@ -4,13 +4,48 @@ const isUuid = (str) => {
   return typeof str === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(str);
 };
 
+const SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 365 * 5; // 5 years
+
+/**
+ * Convert any legacy /storage/v1/object/public/proposals/... URL into a valid signed URL
+ * because the 'proposals' bucket in Supabase is private (public: false).
+ */
+const ensureSignedBudgetPdfUrl = async (db, rawUrl, allocationId = null) => {
+  if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.includes('placeholder.wmsu.edu.ph')) {
+    return rawUrl || null;
+  }
+  const publicPrefix = '/storage/v1/object/public/proposals/';
+  const idx = rawUrl.indexOf(publicPrefix);
+  if (idx === -1) {
+    return rawUrl;
+  }
+  const objectPath = decodeURIComponent(rawUrl.slice(idx + publicPrefix.length).split('?')[0]);
+  try {
+    const { data, error } = await db.storage
+      .from('proposals')
+      .createSignedUrl(objectPath, SIGNED_URL_TTL_SECONDS);
+    if (!error && data?.signedUrl) {
+      if (allocationId) {
+        await db
+          .from('budget_allocations')
+          .update({ budget_pdf_url: data.signedUrl })
+          .eq('id', allocationId);
+      }
+      return data.signedUrl;
+    }
+  } catch (err) {
+    console.warn('Could not sign legacy public budget PDF URL:', err.message);
+  }
+  return rawUrl;
+};
+
 /**
  * Upload base64 PDF to Supabase storage if provided
  */
 const uploadBudgetPdf = async (db, detailedProposalId, pdfFile) => {
   if (!pdfFile || !pdfFile.dataUrl) return null;
   if (typeof pdfFile.dataUrl === 'string' && pdfFile.dataUrl.startsWith('http')) {
-    return pdfFile.dataUrl;
+    return ensureSignedBudgetPdfUrl(db, pdfFile.dataUrl);
   }
   try {
     const matches = pdfFile.dataUrl.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
@@ -34,8 +69,16 @@ const uploadBudgetPdf = async (db, detailedProposalId, pdfFile) => {
       return null;
     }
 
-    const { data: publicData } = db.storage.from('proposals').getPublicUrl(filePath);
-    return publicData?.publicUrl || filePath;
+    const { data: signedData, error: signErr } = await db.storage
+      .from('proposals')
+      .createSignedUrl(filePath, SIGNED_URL_TTL_SECONDS);
+
+    if (signErr || !signedData?.signedUrl) {
+      console.warn('Signed URL error for budget PDF:', signErr?.message);
+      return null;
+    }
+
+    return signedData.signedUrl;
   } catch (err) {
     console.error('Failed to process and upload budget PDF:', err);
     return null;
@@ -236,12 +279,41 @@ const submitBudgetAllocation = async (req, res) => {
     // 3. Upsert budget_allocations row
     const { data: existingAlloc } = await db
       .from('budget_allocations')
-      .select('id, budget_pdf_url')
+      .select('id, budget_pdf_url, is_approved')
       .eq('detailed_proposal_id', detailedProposalId)
       .maybeSingle();
 
     let allocationId = existingAlloc?.id;
-    const finalPdfUrl = budgetPdfUrl || existingAlloc?.budget_pdf_url || null;
+    const isExplicitlyRemovingPdf = Object.prototype.hasOwnProperty.call(req.body, 'pdfFile') && req.body.pdfFile === null;
+    const finalPdfUrl = isExplicitlyRemovingPdf
+      ? null
+      : budgetPdfUrl || existingAlloc?.budget_pdf_url || null;
+    const preserveApproved = Boolean(existingAlloc?.is_approved);
+
+    // Preserve any existing REVIEW record if already approved by RPDU
+    let existingReviewDescription = null;
+    const isUploadingNewPdf = Boolean(
+      pdfFile && typeof pdfFile.dataUrl === 'string' && pdfFile.dataUrl.startsWith('data:')
+    );
+    if (existingAlloc?.id) {
+      const { data: existingOtherRows = [] } = await db
+        .from('budget_line_items')
+        .select('description')
+        .eq('budget_allocation_id', existingAlloc.id)
+        .eq('category', 'OTHER');
+
+      for (const r of existingOtherRows) {
+        try {
+          const p = JSON.parse(r.description);
+          if (p.type === 'REVIEW') {
+            if (isUploadingNewPdf || isExplicitlyRemovingPdf) {
+              p.status = 'APPROVED';
+            }
+            existingReviewDescription = JSON.stringify(p);
+          }
+        } catch {}
+      }
+    }
 
     if (existingAlloc) {
       const { error: updErr } = await db
@@ -249,7 +321,7 @@ const submitBudgetAllocation = async (req, res) => {
         .update({
           total_approved_amount: totalAmount,
           budget_pdf_url: finalPdfUrl,
-          is_approved: false,
+          is_approved: preserveApproved,
         })
         .eq('id', existingAlloc.id);
 
@@ -323,17 +395,35 @@ const submitBudgetAllocation = async (req, res) => {
       amount: 0,
     });
 
+    if (preserveApproved && existingReviewDescription) {
+      itemsToInsert.push({
+        budget_allocation_id: allocationId,
+        category: 'OTHER',
+        description: existingReviewDescription,
+        amount: 0,
+      });
+    }
+
     if (itemsToInsert.length > 0) {
       const { error: linesErr } = await db.from('budget_line_items').insert(itemsToInsert);
       if (linesErr) throw linesErr;
     }
 
-    // 5. Keep concept_proposals proposed_budget updated if linked
+    // 5. Preserve original En Banc / Concept Proposal approved budget in concept_proposals.proposed_budget
+    // Only backfill proposed_budget if it was previously null or zero so Step 8.2 Final Budget Sync Validator
+    // can detect discrepancies between the En Banc approved budget and the submitted Line-Item Budget.
     if (conceptProposalId) {
+      const { data: existingCp } = await db
+        .from('concept_proposals')
+        .select('id, proposed_budget')
+        .eq('id', conceptProposalId)
+        .maybeSingle();
+
+      const hasExistingApprovedBudget = existingCp && Number(existingCp.proposed_budget) > 0;
       await db
         .from('concept_proposals')
         .update({
-          proposed_budget: totalAmount,
+          ...(hasExistingApprovedBudget ? {} : { proposed_budget: totalAmount }),
           updated_at: new Date().toISOString(),
         })
         .eq('id', conceptProposalId);
@@ -468,18 +558,32 @@ const getBudgetAllocationByProposal = async (req, res) => {
       }
     }
 
+    const signedPdfUrl = await ensureSignedBudgetPdfUrl(db, alloc.budget_pdf_url, alloc.id);
+    const hasSignedPdf = Boolean(
+      signedPdfUrl && !String(signedPdfUrl).includes('placeholder.wmsu.edu.ph')
+    );
+    const isApprovedRecord = Boolean(
+      alloc.is_approved || review?.status === 'APPROVED' || review?.status === 'SIGNED'
+    );
+    const resolvedReviewStatus =
+      review?.status === 'SIGNED' && hasSignedPdf
+        ? 'SIGNED'
+        : isApprovedRecord
+        ? 'APPROVED'
+        : 'PENDING';
+
     return res.status(200).json({
       success: true,
       data: {
         allocationId: alloc.id,
         detailedProposalId: alloc.detailed_proposal_id,
         totalApprovedAmount: alloc.total_approved_amount,
-        isApproved: Boolean(alloc.is_approved),
-        reviewStatus: review?.status || (alloc.is_approved ? 'APPROVED' : 'PENDING'),
+        isApproved: isApprovedRecord,
+        reviewStatus: resolvedReviewStatus,
         reviewRemarks: review?.remarks || '',
         reviewedAt: review?.reviewedAt || null,
         reviewerName: review?.reviewerName || null,
-        budgetPdfUrl: alloc.budget_pdf_url,
+        budgetPdfUrl: signedPdfUrl,
         createdAt: alloc.created_at,
         metadata,
         libItems: reconstructedLibItems,

@@ -1,5 +1,40 @@
 const supabase = require('../../config/supabase');
 
+const SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 365 * 5; // 5 years
+
+/**
+ * Convert any legacy /storage/v1/object/public/proposals/... URL into a valid signed URL
+ * because the 'proposals' bucket in Supabase is private (public: false).
+ */
+const ensureSignedBudgetPdfUrl = async (db, rawUrl, allocationId = null) => {
+  if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.includes('placeholder.wmsu.edu.ph')) {
+    return rawUrl || null;
+  }
+  const publicPrefix = '/storage/v1/object/public/proposals/';
+  const idx = rawUrl.indexOf(publicPrefix);
+  if (idx === -1) {
+    return rawUrl;
+  }
+  const objectPath = decodeURIComponent(rawUrl.slice(idx + publicPrefix.length).split('?')[0]);
+  try {
+    const { data, error } = await db.storage
+      .from('proposals')
+      .createSignedUrl(objectPath, SIGNED_URL_TTL_SECONDS);
+    if (!error && data?.signedUrl) {
+      if (allocationId) {
+        await db
+          .from('budget_allocations')
+          .update({ budget_pdf_url: data.signedUrl })
+          .eq('id', allocationId);
+      }
+      return data.signedUrl;
+    }
+  } catch (err) {
+    console.warn('Could not sign legacy public budget PDF URL:', err.message);
+  }
+  return rawUrl;
+};
+
 /**
  * GET /api/rpdu/budget-allocations
  * List all submitted budget allocations with proponent and proposal details
@@ -74,12 +109,38 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
       lineItemsByAlloc[item.budget_allocation_id].push(item);
     }
 
+    // 4b. Fetch AIHR and En Banc deliberation records for linked concept proposals (Step 4.4 & Step 5.0 -> Step 8.2 Sync)
+    const conceptIds = [
+      ...new Set(
+        Object.values(detailedMap)
+          .map((dp) => dp?.concept_proposal_id || dp?.concept_proposals?.id)
+          .filter(Boolean)
+      ),
+    ];
+    const aihrByConcept = {};
+    const enBancByConcept = {};
+
+    if (conceptIds.length > 0) {
+      const [{ data: aihrRows = [] }, { data: enBancRows = [] }] = await Promise.all([
+        db.from('aihr_results').select('*').in('concept_proposal_id', conceptIds),
+        db.from('en_banc_decisions').select('*').in('concept_proposal_id', conceptIds),
+      ]);
+      for (const row of aihrRows || []) {
+        aihrByConcept[row.concept_proposal_id] = row;
+      }
+      for (const row of enBancRows || []) {
+        enBancByConcept[row.concept_proposal_id] = row;
+      }
+    }
+
     // 5. Build enriched response array
-    const enriched = allocations.map((alloc) => {
+    const enriched = await Promise.all(allocations.map(async (alloc) => {
       const dp = detailedMap[alloc.detailed_proposal_id] || null;
       const cp = dp?.concept_proposals || null;
       const propId = dp?.proponent_id || cp?.proponent_id;
       const user = propId ? usersMap[propId] : null;
+      const aihr = cp?.id ? aihrByConcept[cp.id] || null : null;
+      const enBanc = cp?.id ? enBancByConcept[cp.id] || null : null;
 
       const items = lineItemsByAlloc[alloc.id] || [];
       let metadata = null;
@@ -107,6 +168,16 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
               remarks: parsed.remarks || '',
               reviewedAt: parsed.reviewedAt || null,
               reviewerName: parsed.reviewerName || 'RPDU Officer',
+              signedLibVerifiedAmount:
+                parsed.signedLibVerifiedAmount !== undefined && parsed.signedLibVerifiedAmount !== null
+                  ? Number(parsed.signedLibVerifiedAmount)
+                  : null,
+              enBancApprovedAmount:
+                parsed.enBancApprovedAmount !== undefined && parsed.enBancApprovedAmount !== null
+                  ? Number(parsed.enBancApprovedAmount)
+                  : null,
+              routedForPresidentSignature: Boolean(parsed.routedForPresidentSignature),
+              routedAt: parsed.routedAt || parsed.reviewedAt || null,
             };
           } else {
             reconstructedLibItems.push({
@@ -132,17 +203,46 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
         }
       }
 
-      // Determine authoritative reviewStatus
+      const resolvedPdfUrl = await ensureSignedBudgetPdfUrl(db, alloc.budget_pdf_url, alloc.id);
+      const hasSignedDocument = Boolean(
+        resolvedPdfUrl && !String(resolvedPdfUrl).includes('placeholder.wmsu.edu.ph')
+      );
+
+      // Determine authoritative 3-stage reviewStatus:
+      // 1) 'PENDING'  -> Pending RPDU Approval
+      // 2) 'APPROVED' -> Approved — Awaiting Signed PDF (or Signed PDF uploaded awaiting RPDU verification)
+      // 3) 'SIGNED'   -> Signed LIB Uploaded (verified by RPDU via "Verify signed LIB")
+      const isApprovedRecord = Boolean(
+        alloc.is_approved || review?.status === 'APPROVED' || review?.status === 'SIGNED'
+      );
       let reviewStatus = 'PENDING';
-      if (review?.status) {
-        reviewStatus = review.status;
-      } else if (alloc.is_approved === true) {
+      if (review?.status === 'SIGNED' && hasSignedDocument) {
+        reviewStatus = 'SIGNED';
+      } else if (isApprovedRecord) {
         reviewStatus = 'APPROVED';
       }
 
       const proponentFullName = user
         ? `${user.first_name || ''} ${user.last_name || ''}`.trim()
         : metadata?.studyLeader || 'Research Proponent';
+
+      const totalApprovedAmount = Number(alloc.total_approved_amount) || 0;
+      const enBancApprovedAmount =
+        review?.enBancApprovedAmount !== null && review?.enBancApprovedAmount !== undefined
+          ? Number(review.enBancApprovedAmount)
+          : Number(cp?.proposed_budget) > 0
+          ? Number(cp.proposed_budget)
+          : totalApprovedAmount;
+
+      const enBancOutcome = enBanc?.outcome
+        ? enBanc.outcome
+        : aihr?.decision === 'PASS'
+        ? 'AIHR_OUTRIGHT_PASS'
+        : aihr?.decision || 'APPROVED_FOR_IMPLEMENTATION';
+
+      const enBancDeliberatedOn = enBanc?.deliberated_on || aihr?.presented_on || cp?.updated_at || alloc.created_at;
+      const budgetVariance = Number((totalApprovedAmount - enBancApprovedAmount).toFixed(2));
+      const budgetSynced = totalApprovedAmount > 0 && budgetVariance <= 0.01;
 
       return {
         id: alloc.id,
@@ -156,13 +256,22 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
         proponentName: proponentFullName,
         proponentEmail: user?.email || '',
         proponentDepartment: user?.departments?.name || metadata?.implementingDepartment || cp?.college || '',
-        totalApprovedAmount: Number(alloc.total_approved_amount) || 0,
+        totalApprovedAmount,
+        enBancApprovedAmount,
+        enBancOutcome,
+        enBancDeliberatedOn,
+        enBancRemarks: enBanc?.remarks || aihr?.remarks || '',
+        budgetVariance,
+        budgetSynced,
+        signedLibVerifiedAmount: review?.signedLibVerifiedAmount ?? (alloc.is_approved ? totalApprovedAmount : null),
+        routedForPresidentSignature: Boolean(review?.routedForPresidentSignature || alloc.is_approved),
+        routedAt: review?.routedAt || null,
         isApproved: Boolean(alloc.is_approved),
         reviewStatus,
         reviewRemarks: review?.remarks || '',
         reviewedAt: review?.reviewedAt || null,
         reviewerName: review?.reviewerName || null,
-        budgetPdfUrl: alloc.budget_pdf_url || null,
+        budgetPdfUrl: resolvedPdfUrl || null,
         createdAt: alloc.created_at,
         libItems: reconstructedLibItems,
         metadata: metadata || {
@@ -170,11 +279,12 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
           studyLeader: proponentFullName,
           coResearchers: [],
           projectStaff: '',
+          compensationType: 'Honoraria',
           implementingDepartment: user?.departments?.name || '',
           title: cp?.title || '',
         },
       };
-    });
+    }));
 
     return enriched;
 };
@@ -220,7 +330,7 @@ const getBudgetAllocationById = async (req, res) => {
 const reviewBudgetAllocation = async (req, res) => {
   try {
     const { allocationId } = req.params;
-    const { decision, remarks } = req.body;
+    const { decision, remarks, signedLibVerifiedAmount, enBancApprovedAmount } = req.body;
 
     if (!allocationId) {
       return res.status(400).json({ success: false, message: 'Allocation ID is required.' });
@@ -233,15 +343,82 @@ const reviewBudgetAllocation = async (req, res) => {
     const db = supabase.admin || req.scopedSupabase || supabase;
     const isApprove = decision === 'APPROVE';
 
-    // 1. Verify allocation exists
+    // 1. Verify allocation exists and fetch linked concept_proposals budget for Step 8.2 Final Budget Sync Validation
     const { data: alloc, error: getErr } = await db
       .from('budget_allocations')
-      .select('id, detailed_proposal_id')
+      .select('id, detailed_proposal_id, total_approved_amount, budget_pdf_url')
       .eq('id', allocationId)
       .maybeSingle();
 
     if (getErr || !alloc) {
       return res.status(404).json({ success: false, message: 'Budget allocation not found.' });
+    }
+
+    let cp = null;
+    if (alloc.detailed_proposal_id) {
+      const { data: dp } = await db
+        .from('detailed_proposals')
+        .select('id, concept_proposal_id, concept_proposals(id, proposed_budget)')
+        .eq('id', alloc.detailed_proposal_id)
+        .maybeSingle();
+      cp = dp?.concept_proposals || null;
+    }
+
+    const libTotal = Number(alloc.total_approved_amount) || 0;
+    const resolvedEnBancAmount =
+      enBancApprovedAmount !== undefined && enBancApprovedAmount !== null && !Number.isNaN(Number(enBancApprovedAmount))
+        ? Number(enBancApprovedAmount)
+        : Number(cp?.proposed_budget) > 0
+        ? Number(cp.proposed_budget)
+        : libTotal;
+
+    const resolvedSignedAmount =
+      signedLibVerifiedAmount !== undefined && signedLibVerifiedAmount !== null && !Number.isNaN(Number(signedLibVerifiedAmount))
+        ? Number(signedLibVerifiedAmount)
+        : libTotal;
+
+    // Step 8.2 Final Budget Sync Validator on APPROVE:
+    // Stage A (No signed PDF yet): Approve digital LIB schedule so proponent can gather physical signatures (must be <= En Banc ceiling)
+    // Stage B (Signed PDF uploaded): Verify signed LIB total matches digital schedule and is <= En Banc ceiling
+    const hasSignedDocument = Boolean(
+      alloc.budget_pdf_url && !String(alloc.budget_pdf_url).includes('placeholder.wmsu.edu.ph')
+    );
+
+    if (isApprove) {
+      if (libTotal > resolvedEnBancAmount + 0.01) {
+        return res.status(400).json({
+          success: false,
+          message: `Budget Validation Failed: Submitted Line-Item Budget total (₱${libTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}) exceeds the En Banc approved budget ceiling (₱${resolvedEnBancAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}).`,
+        });
+      }
+
+      if (hasSignedDocument) {
+        if (resolvedSignedAmount > resolvedEnBancAmount + 0.01) {
+          return res.status(400).json({
+            success: false,
+            message: `Budget Validation Failed: Physically signed Project Line-Item total (₱${resolvedSignedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}) exceeds the En Banc approved budget ceiling (₱${resolvedEnBancAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}).`,
+          });
+        }
+
+        const signedVsScheduleDiff = Math.abs(resolvedSignedAmount - libTotal);
+        if (signedVsScheduleDiff >= 0.01) {
+          return res.status(400).json({
+            success: false,
+            message: `Budget Validation Failed: Physically signed Project Line-Item total (₱${resolvedSignedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}) does not match the digital Line-Item Budget schedule total (₱${libTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}).`,
+          });
+        }
+      }
+    }
+
+    // Keep concept_proposals.proposed_budget synced with authoritative En Banc deliberation amount if provided
+    if (cp?.id && resolvedEnBancAmount > 0) {
+      await db
+        .from('concept_proposals')
+        .update({
+          proposed_budget: resolvedEnBancAmount,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', cp.id);
     }
 
     // 2. Update is_approved on budget_allocations row
@@ -262,17 +439,23 @@ const reviewBudgetAllocation = async (req, res) => {
       ? `${req.user.first_name || 'RPDU'} ${req.user.last_name || 'Reviewer'}`.trim()
       : 'RPDU Officer';
 
+    const nowIso = new Date().toISOString();
     const defaultRemarks = isApprove
-      ? 'Line-Item Budget allocation approved by RPDU. Proponent authorized to proceed with physical routing signatures.'
-      : 'Budget allocation rejected. Please review item expenditures and resubmit adjusted amounts.';
+      ? `Budget allocation verified and approved (₱${resolvedSignedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}).`
+      : 'Budget allocation returned for revision. Please align the Line-Item Budget total with the En Banc approved deliberation amount and resubmit.';
 
+    const nextReviewStatus = isApprove ? (hasSignedDocument ? 'SIGNED' : 'APPROVED') : 'REJECTED';
     const reviewPayload = JSON.stringify({
       type: 'REVIEW',
-      status: isApprove ? 'APPROVED' : 'REJECTED',
+      status: nextReviewStatus,
       remarks: remarks || defaultRemarks,
-      reviewedAt: new Date().toISOString(),
+      reviewedAt: nowIso,
       reviewerId: req.user?.id || null,
       reviewerName,
+      signedLibVerifiedAmount: resolvedSignedAmount,
+      enBancApprovedAmount: resolvedEnBancAmount,
+      routedForPresidentSignature: isApprove,
+      routedAt: isApprove ? nowIso : null,
     });
 
     // Check if an existing REVIEW row already exists
@@ -309,14 +492,20 @@ const reviewBudgetAllocation = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: isApprove ? 'Budget allocation successfully approved.' : 'Budget allocation marked as rejected / revision requested.',
+      message: isApprove
+        ? "Final Budget Sync verified. Line-Item Budget approved and routed for the University President's signature."
+        : 'Budget allocation marked as rejected / revision requested.',
       data: {
         allocationId,
         isApproved: isApprove,
-        reviewStatus: isApprove ? 'APPROVED' : 'REJECTED',
+        reviewStatus: isApprove ? (hasSignedDocument ? 'SIGNED' : 'APPROVED') : 'REJECTED',
         reviewRemarks: remarks || defaultRemarks,
-        reviewedAt: new Date().toISOString(),
+        reviewedAt: nowIso,
         reviewerName,
+        signedLibVerifiedAmount: resolvedSignedAmount,
+        enBancApprovedAmount: resolvedEnBancAmount,
+        routedForPresidentSignature: isApprove,
+        routedAt: isApprove ? nowIso : null,
       },
     });
   } catch (err) {

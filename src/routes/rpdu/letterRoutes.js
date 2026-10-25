@@ -11,6 +11,7 @@ const { clearanceProblem } = require('../../services/technicalClearance');
 const contractRoutes = require('./contractRoutes');
 const { newDispatch, portalVisible } = require('../../services/screeningDispatch');
 const screeningDispatchRoutes = require('./screeningDispatchRoutes');
+const { DOCX_MIME, fetchPscAutofillContext, buildPscDocx } = require('../../services/pscDocx');
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -54,7 +55,9 @@ const single = async (query) => {
 const inlineSealsInHtml = (html) => {
   if (!html || typeof html !== 'string') return html;
   try {
-    const frontendPublic = path.resolve(__dirname, '../../../../wmsu-rdec/public');
+    const primaryPublic = path.resolve(__dirname, '../../../../frontend/public');
+    const fallbackPublic = path.resolve(__dirname, '../../../../wmsu-rdec/public');
+    const frontendPublic = fs.existsSync(primaryPublic) ? primaryPublic : fallbackPublic;
     const wmsuPath = path.join(frontendPublic, 'WMSU.png');
     const rdecPath = path.join(frontendPublic, 'RDEC-WMSU.png');
 
@@ -207,7 +210,7 @@ router.get('/mine', async (req, res, next) => {
 // 2. Proponent Clearance & Contracts (Clearance & Contracts sidebar page - delegated to dedicated module)
 router.use('/mine/contracts', contractRoutes);
 
-// 3. Document PDF Download (Screening result letters and review clearance certificates)
+// 3. Document PDF Download (Screening result letters, review clearance certificates, and 11 PSC.pdf)
 router.post('/download-pdf', async (req, res, next) => {
   try {
     const { html, filename = 'document.pdf' } = req.body;
@@ -220,6 +223,61 @@ router.post('/download-pdf', async (req, res, next) => {
     res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
     res.setHeader('Content-Length', pdfBuffer.length);
     res.end(pdfBuffer);
+  } catch (error) { next(error); }
+});
+
+// 3b. Step 9.1 PSC Template Autofill Engine - 11 PSC.docx Download (WMSU-RPDU-CA-001.01)
+router.post('/download-docx', async (req, res, next) => {
+  try {
+    const db = client();
+    const {
+      conceptId,
+      title,
+      recipientName,
+      letterDate = todayInManila(),
+      signatories = {},
+      contractData = {},
+      filename,
+    } = req.body || {};
+
+    let autofill = null;
+    if (conceptId && uuid.test(conceptId)) {
+      autofill = await fetchPscAutofillContext(db, conceptId);
+    }
+
+    const mergedContractData = {
+      ...(autofill?.contractData || {}),
+      ...Object.fromEntries(
+        Object.entries(contractData || {}).filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== '')
+      ),
+    };
+
+    const mergedSignatories = {
+      ...(autofill?.signatories || {}),
+      ...Object.fromEntries(
+        Object.entries(signatories || {}).filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== '')
+      ),
+    };
+
+    if (recipientName && !mergedSignatories.secondParty) {
+      mergedSignatories.secondParty = recipientName;
+    }
+
+    const docxBuffer = await buildPscDocx({
+      title: title || autofill?.proposalTitle || 'Institutional Research Project',
+      recipient: autofill?.proponent || null,
+      letterDate,
+      signatories: mergedSignatories,
+      contractData: mergedContractData,
+    });
+
+    const defaultName = `11_PSC_${mergedContractData.contractNumber || 'WMSU-RPDU-CA-001.01'}.docx`;
+    const safeFilename = String(filename || defaultName).replace(/[^a-zA-Z0-9_.-]/g, '_');
+
+    res.setHeader('Content-Type', DOCX_MIME);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    res.setHeader('Content-Length', docxBuffer.length);
+    res.end(docxBuffer);
   } catch (error) { next(error); }
 });
 
@@ -254,48 +312,21 @@ router.get('/contract-context/:conceptId', async (req, res, next) => {
     const { conceptId } = req.params;
     if (!conceptId || !uuid.test(conceptId)) throw fail(400, 'Valid concept proposal ID is required.');
 
-    const concept = await single(db.from('concept_proposals')
-      .select('id,title,proponent_id,proposed_budget')
-      .eq('id', conceptId).maybeSingle());
-    if (!concept) throw fail(404, 'Concept proposal not found.');
+    const autofill = await fetchPscAutofillContext(db, conceptId);
+    if (!autofill) throw fail(404, 'Concept proposal not found.');
 
-    const proponent = await single(db.from('users')
-      .select('id,first_name,middle_name,last_name,suffix,email,department_id,departments:department_id(id,name)')
-      .eq('id', concept.proponent_id).maybeSingle());
-
-    let detail = await single(db.from('detailed_proposals')
-      .select('id').eq('concept_proposal_id', conceptId).maybeSingle());
-
-    let psc = null;
-    if (detail) {
-      psc = await single(db.from('professional_service_contracts')
-        .select('id,is_notarized,created_at')
-        .eq('detailed_proposal_id', detail.id).maybeSingle());
-    }
-
-    const deptName = proponent?.departments?.name || 'College of Science and Mathematics';
-    const studyLeader = proponent ? fullName(proponent) : 'Study Leader';
-
-    const contractData = {
-      contractNumber: `PSC-2026-${concept.id.slice(0, 4).toUpperCase()}`,
-      durationMonths: '12',
-      startDate: todayInManila(),
-      endDate: new Date(new Date().setFullYear(new Date().getFullYear() + 1)).toISOString().split('T')[0],
-      contractAmount: String(concept.proposed_budget || 180000),
-      compensationArrangement: '',
-      schoolYear: '',
-      collegeDepartment: deptName,
-      coResearchers: '',
-      workPlan: '',
-    };
-
-    const signatories = {
-      coordinator: 'Engr. John Alvarez',
-      director: 'Dr. Roberto M. Bernardo',
-      vicePresident: 'Dr. Joel G. Fernando',
-      firstParty: 'Dr. Ma. Carla A. Ochotorena',
-      secondParty: studyLeader,
-    };
+    const {
+      psc,
+      contractData,
+      studyLeader,
+      signatories,
+      proposalTitle,
+      finalApprovedBudget,
+      finalApprovedBudgetWords,
+      isBudgetApproved,
+      budgetSource,
+      routedForPresidentSignature,
+    } = autofill;
 
     res.json({
       success: true,
@@ -304,6 +335,12 @@ router.get('/contract-context/:conceptId', async (req, res, next) => {
         missingFields: [],
         lockedFields: [],
         studyLeader,
+        proposalTitle,
+        finalApprovedBudget,
+        finalApprovedBudgetWords,
+        isBudgetApproved,
+        budgetSource,
+        routedForPresidentSignature,
         signatories,
         existingContract: psc ? {
           id: psc.id,
@@ -317,11 +354,11 @@ router.get('/contract-context/:conceptId', async (req, res, next) => {
 router.get('/sources', async (req, res, next) => {
   try {
     const db = req.lettersDb;
-    const concepts = await rows(db.from('concept_proposals').select('id,title,proponent_id,submitted_at').order('submitted_at', { ascending: false }).limit(200));
+    const concepts = await rows(db.from('concept_proposals').select('id,title,proponent_id,proposed_budget,submitted_at').order('submitted_at', { ascending: false }).limit(200));
     if (!concepts.length) return res.json({ success: true, data: [] });
     const conceptIds = concepts.map((item) => item.id);
 
-    const [screenings, details, reviews, issued, revisions, clearances, pscs] = await Promise.all([
+    const [screenings, details, reviews, issued, revisions, clearances, pscs, allocations] = await Promise.all([
       rows(db.from('preliminary_screenings').select('proposal_id,decision,rejection_reason,reviewed_at').in('proposal_id', conceptIds)),
       rows(db.from('detailed_proposals').select('id,concept_proposal_id,detailed_file_url').in('concept_proposal_id', conceptIds)),
       rows(db.from('technical_reviews').select('id,detailed_proposal_id,evaluator_id,status,assessment_file_url,action_sheet_url,updated_at')),
@@ -329,31 +366,50 @@ router.get('/sources', async (req, res, next) => {
       rows(db.from('proposal_revisions').select('id,detailed_proposal_id,revision_number,revised_file_url,revision_history_file_url,submitted_at').order('revision_number', { ascending: false }).order('submitted_at', { ascending: false }).order('id', { ascending: false })),
       rows(db.from('technical_clearances').select('detailed_proposal_id')),
       rows(db.from('professional_service_contracts').select('id,detailed_proposal_id,created_at')),
+      rows(db.from('budget_allocations').select('id,detailed_proposal_id,total_approved_amount,is_approved,budget_pdf_url')),
     ]);
     const personIds = [...new Set([...concepts.map((item) => item.proponent_id), ...reviews.map((item) => item.evaluator_id)])];
     const people = personIds.length ? await rows(db.from('users').select('id,first_name,middle_name,last_name,suffix').in('id', personIds)) : [];
     const names = new Map(people.map((person) => [person.id, fullName(person)]));
     const detailsByConcept = new Map(details.map((item) => [item.concept_proposal_id, item]));
+    const allocByDetail = new Map(allocations.map((item) => [item.detailed_proposal_id, item]));
     const result = concepts.map((proposal) => {
       const screening = screenings.find((item) => item.proposal_id === proposal.id);
       const detail = detailsByConcept.get(proposal.id);
+      const alloc = detail ? allocByDetail.get(detail.id) : null;
       const proposalReviews = detail ? reviews.filter((item) => item.detailed_proposal_id === detail.id) : [];
       const proposalRevisions = detail ? revisions.filter((item) => item.detailed_proposal_id === detail.id) : [];
       const hasClearance = Boolean(detail && clearances.some((item) => item.detailed_proposal_id === detail.id));
       const hasPsc = Boolean(detail && pscs.some((item) => item.detailed_proposal_id === detail.id));
+      const hasSignedBudget = Boolean(
+        alloc?.is_approved &&
+        alloc?.budget_pdf_url &&
+        !String(alloc.budget_pdf_url).includes('placeholder.wmsu.edu.ph')
+      );
       const issuedCodes = issued.filter((item) => item.concept_proposal_id === proposal.id);
+      const finalApprovedBudget = Number(alloc?.total_approved_amount) || Number(proposal.proposed_budget) || 180000;
       return {
         id: proposal.id,
         conceptProposalId: proposal.id,
         title: proposal.title,
         proponentId: proposal.proponent_id,
         proponentName: names.get(proposal.proponent_id) || 'Unknown proponent',
+        finalApprovedBudget,
+        isBudgetApproved: Boolean(alloc?.is_approved),
+        hasSignedBudget,
         screeningDecision: screening?.decision || 'PASS',
         screeningReady: Boolean(screening),
         invitationReady: proposalReviews.length > 0,
         certificateReady: hasClearance,
-        contractReady: true,
+        contractReady: hasSignedBudget,
         contractIssued: hasPsc,
+        prerequisites: {
+          screeningPassed: Boolean(screening && screening.decision === 'PASS'),
+          technicalClearanceApproved: hasClearance,
+          budgetAllocated: Boolean(alloc),
+          lineItemBudgetSigned: hasSignedBudget,
+          eligibleForContract: hasSignedBudget,
+        },
         certificateAttachments: [],
         reviewers: proposalReviews.map((item) => ({ reviewId: item.id, name: names.get(item.evaluator_id) || 'Reviewer', issued: false })),
         preliminaryScreening: screening ? { decision: screening.decision, rejectionReason: screening.rejection_reason, reviewedAt: screening.reviewed_at } : null,
@@ -385,6 +441,7 @@ const validateInput = async (db, input) => {
   let revision = null;
   let technicalReviews = null;
   let detail = null;
+  let pscAutofill = null;
 
   if (isScreening) {
     if (input.screeningDeliveryMode !== undefined && !['direct', 'hold'].includes(input.screeningDeliveryMode)) throw fail(400, 'Choose direct sending or hold for approval.');
@@ -414,7 +471,6 @@ const validateInput = async (db, input) => {
     recipient = await single(db.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', concept.proponent_id).maybeSingle());
     const [revs, revRows] = await Promise.all([
       rows(db.from('proposal_revisions').select('id,revision_number,revised_file_url,revision_history_file_url,submitted_at').eq('detailed_proposal_id', detail.id).order('revision_number', { ascending: false }).order('submitted_at', { ascending: false }).limit(1)),
-      // evaluator_id and updated_at are compared by the record_technical_certificate() trigger against this snapshot.
       rows(db.from('technical_reviews').select('id,evaluator_id,status,assessment_file_url,action_sheet_url,updated_at,evaluator:users!technical_reviews_evaluator_id_fkey(first_name,middle_name,last_name,suffix)').eq('detailed_proposal_id', detail.id)),
     ]);
     revision = revs[0] || null;
@@ -424,16 +480,17 @@ const validateInput = async (db, input) => {
       if (blocker) throw fail(400, blocker);
     }
   } else if (isContract) {
-    recipient = await single(db.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', concept.proponent_id).maybeSingle());
-    detail = await single(db.from('detailed_proposals').select('id').eq('concept_proposal_id', conceptId).maybeSingle());
+    pscAutofill = await fetchPscAutofillContext(db, conceptId);
+    recipient = pscAutofill?.proponent || await single(db.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', concept.proponent_id).maybeSingle());
+    detail = pscAutofill?.detail || await single(db.from('detailed_proposals').select('id').eq('concept_proposal_id', conceptId).maybeSingle());
   }
 
   const cleanSignatories = {
-    coordinator: cleanName(signatories.coordinator),
-    director: cleanName(signatories.director),
-    vicePresident: cleanName(signatories.vicePresident),
-    firstParty: cleanName(signatories.firstParty),
-    secondParty: cleanName(signatories.secondParty) || (recipient ? fullName(recipient) : 'Study Leader'),
+    coordinator: cleanName(signatories.coordinator) || pscAutofill?.signatories?.coordinator || '',
+    director: cleanName(signatories.director) || pscAutofill?.signatories?.director || '',
+    vicePresident: cleanName(signatories.vicePresident) || pscAutofill?.signatories?.vicePresident || '',
+    firstParty: cleanName(signatories.firstParty) || pscAutofill?.signatories?.firstParty || '',
+    secondParty: cleanName(signatories.secondParty) || pscAutofill?.studyLeader || (recipient ? fullName(recipient) : 'Study Leader'),
   };
   const cleanSignatures = {
     coordinator: cleanSignature(signatures.coordinator),
@@ -442,16 +499,27 @@ const validateInput = async (db, input) => {
     firstParty: cleanSignature(signatures.firstParty),
     secondParty: cleanSignature(signatures.secondParty),
   };
+
+  // Step 9.1 PSC Template Autofill Engine: Merge database-pulled Final Approved Budget, Proponent Name, and Proposal Title
+  const resolvedContractData = isContract
+    ? {
+        ...(pscAutofill?.contractData || {}),
+        ...Object.fromEntries(
+          Object.entries(input.contractData || {}).filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== '')
+        ),
+      }
+    : input.contractData || {};
+
   const html = renderLetter({
     templateCode, title: concept.title, recipient, letterDate, signatories: cleanSignatories, signatures: cleanSignatures,
     screeningDecision: screening?.decision, screeningReason: screening?.rejection_reason,
-    contractData: input.contractData || {},
+    contractData: resolvedContractData,
   });
   const variables = {
     title: concept.title, recipientName: fullName(recipient), signatories: cleanSignatories, signatures: cleanSignatures,
     screeningDecision: screening?.decision, screeningReason: screening?.rejection_reason,
     reviewIds: review ? [review.id] : [], attachments,
-    contractData: input.contractData || {},
+    contractData: resolvedContractData,
     ...(isCertificate ? { headApprovalConfirmed: true, revision: revision || null, technicalReviews: technicalReviews || [], detailedProposalId: detail?.id || null, forwardingStatus: 'READY_FOR_REO' } : {}),
   };
   return {

@@ -130,10 +130,16 @@ const renderContract = ({
   const collegeDepartment = escapeHtml(contractData?.collegeDepartment || 'College of Science and Mathematics');
   const coResearchersRaw = (contractData?.coResearchers || '').trim();
   const coResearchersText = escapeHtml(coResearchersRaw);
+  const coResearcherNames = coResearchersRaw
+    ? coResearchersRaw
+        .split(',')
+        .map((n) => escapeHtml(n.trim()))
+        .filter(Boolean)
+    : [];
 
   const arrangement = String(contractData?.compensationArrangement || '').toLowerCase();
   const isDeloading = arrangement.includes('deload') || arrangement.includes('de-load');
-  const isHonorarium = arrangement.includes('honorarium');
+  const isHonorarium = arrangement.includes('honorarium') || !isDeloading;
 
   const pageHeader = (pageNum) => `
       <div class="psc-header">
@@ -153,7 +159,6 @@ const renderContract = ({
       <div class="psc-footer">
         <div class="psc-footer-content">
           <span>RPDU Document Page ${pageNum} of 6</span>
-          <span>Effectivity Date: 02 Jan 2023</span>
           <span>Doc. Ref.: ${officialDocCode}</span>
         </div>
       </div>`;
@@ -437,20 +442,20 @@ const renderContract = ({
     <div class="psc-content">
       <div class="psc-doc-title">
         <h1>PROFESSIONAL SERVICE CONTRACT</h1>
-        <div class="psc-doc-meta">[ Document Ref. No.: <strong>${officialDocCode}</strong> &nbsp;|&nbsp; Tracking: <strong>${contractNumber}</strong> ]<sup>1</sup></div>
+        <div class="psc-doc-meta">[ Document Ref. No.: <strong>${officialDocCode}</strong> &nbsp;|&nbsp; Tracking: <u><strong>${contractNumber}</strong></u> ]<sup>1</sup></div>
       </div>
 
       <div class="psc-preamble">
         <p>This Professional Service contract is entered into by and between:</p>
         <p style="margin-left: 4mm;">
-          <strong>Western Mindanao State University (WMSU)</strong>, a state institution of higher learning established by virtue of laws of the Republic of the Philippines, with principal office at Normal Rd., Baliwasan, Zamboanga City, represented in this act by its President, <strong>${firstParty}</strong>, hereinafter referred to as the <strong>“First Party”</strong>.
+          <strong>Western Mindanao State University (WMSU)</strong>, a state institution of higher learning established by virtue of laws of the Republic of the Philippines, with principal office at Normal Rd., Baliwasan, Zamboanga City, represented in this act by its President, <u><strong>${firstParty}</strong></u>, hereinafter referred to as the <strong>“First Party”</strong>.
         </p>
         <p style="text-align: center; font-weight: bold; margin: 2mm 0;">and</p>
         <p style="margin-left: 4mm;">
-          The Study Leader <strong>${secondParty}</strong>, of legal age, a Filipino citizen, and currently a faculty member of ${collegeDepartment}${coResearchersText ? `, and Co-Researcher(s) ${coResearchersText}` : ''}, hereinafter [jointly] referred to as the <strong>“Second Party”</strong>.
+          The Study Leader <u><strong>${secondParty}</strong></u>, of legal age, a Filipino citizen, and currently a faculty member of <u><strong>${collegeDepartment}</strong></u>${coResearchersText ? `, and Co-Researcher(s) <u><strong>${coResearchersText}</strong></u>` : ''}, hereinafter [jointly] referred to as the <strong>“Second Party”</strong>.
         </p>
         <p style="margin-top: 3mm;">
-          WMSU and <strong>${secondParty}</strong>${coResearchersText ? `, and ${coResearchersText}` : ''} may be referred to collectively as the <strong>“Parties”</strong>.
+          WMSU and <u><strong>${secondParty}</strong></u>${coResearchersText ? `, and <u><strong>${coResearchersText}</strong></u>` : ''} may be referred to collectively as the <strong>“Parties”</strong>.
         </p>
       </div>
 
@@ -459,7 +464,7 @@ const renderContract = ({
       <p class="psc-clause-p"><strong>WHEREAS</strong>, the First Party provides financial and administrative support in the implementation of Research and Development (R&amp;D) programs and activities;</p>
       <p class="psc-clause-p"><strong>WHEREAS</strong>, the First Party through the Research Development and Evaluation Center (RDEC) is committed to the generation of new, timely, accurate and relevant knowledge and information through quality research activities;</p>
       <p class="psc-clause-p"><strong>WHEREAS</strong>, the First Party through RDEC supervises timely delivery of all expected institutional research Project outputs;</p>
-      <p class="psc-clause-p"><strong>WHEREAS</strong>, the First Party has approved the implementation of the Project entitled <strong>“${project}”</strong> herein referred to as the Project;</p>
+      <p class="psc-clause-p"><strong>WHEREAS</strong>, the First Party has approved the implementation of the Project entitled <u><strong>“${project}”</strong></u> herein referred to as the Project;</p>
       <p class="psc-clause-p"><strong>WHEREAS</strong>, the Second Party has signified interest to implement the Project;</p>
 
       <div class="psc-footnote">
@@ -480,10 +485,10 @@ const renderContract = ({
       <p class="psc-clause-p">The Second Party shall primarily be responsible as proponents for the description of the Project, objectives, major component tasks and the entire completion process of the Project attached in this contract.</p>
 
       <div class="psc-clause-heading">2. EXPECTED OUTPUTS</div>
-      <p class="psc-clause-p">The Second Party shall carry out the Project entitled <strong>“${project}”</strong>. The Second Party shall submit to the RPDU Staff in RDEC the following: (a) quarterly progress reports; (b) quarterly narrative reports; (c) an electronic and a printed copy of the Terminal Report; (d) a copy of liquidation reports approved by the University Accountant; and (e) publication in refereed journal (Web of Science, Scopus, CHED accredited journal, etc.).</p>
+      <p class="psc-clause-p">The Second Party shall carry out the Project entitled <u><strong>“${project}”</strong></u>. The Second Party shall submit to the RPDU Staff in RDEC the following: (a) quarterly progress reports; (b) quarterly narrative reports; (c) an electronic and a printed copy of the Terminal Report; (d) a copy of liquidation reports approved by the University Accountant; and (e) publication in refereed journal (Web of Science, Scopus, CHED accredited journal, etc.).</p>
 
       <div class="psc-clause-heading">3. PROJECT DURATION/SCHEDULE</div>
-      <p class="psc-clause-p">The entire Project shall run for the duration of <strong>${durationInWords} (${durationMonths}) months</strong>, beginning in <strong>${startDateFormatted}</strong> and ending in <strong>${endDateFormatted}</strong>. The Project shall have the following general schedule:</p>
+      <p class="psc-clause-p">The entire Project shall run for the duration of <u><strong>${durationInWords} (${durationMonths}) months</strong></u>, beginning in <u><strong>${startDateFormatted}</strong></u> and ending in <u><strong>${endDateFormatted}</strong></u>. The Project shall have the following general schedule:</p>
 
       <table class="psc-schedule-table">
         <thead>
@@ -495,7 +500,7 @@ const renderContract = ({
         <tbody>
           <tr>
             <td><strong>Phase I:</strong> Project Inception, TWG Refinement, Instrument Finalization &amp; Preliminary Setup</td>
-            <td style="text-align: center;">Month 1 – Month 3 (${startDateFormatted})</td>
+            <td style="text-align: center;">Month 1 – Month 3 (<u><strong>${startDateFormatted}</strong></u>)</td>
           </tr>
           <tr>
             <td><strong>Phase II:</strong> Field Investigation, Data Collection, Experimental Trials &amp; Progress Review</td>
@@ -507,13 +512,13 @@ const renderContract = ({
           </tr>
           <tr>
             <td><strong>Phase IV:</strong> Terminal Report Preparation, Final Financial Liquidation &amp; Journal Manuscript Submission</td>
-            <td style="text-align: center;">Month 11 – Month ${durationMonths} (${endDateFormatted})</td>
+            <td style="text-align: center;">Month 11 – Month <u><strong>${durationMonths}</strong></u> (<u><strong>${endDateFormatted}</strong></u>)</td>
           </tr>
         </tbody>
       </table>
 
       <div class="psc-clause-heading">4. HONORARIUM</div>
-      <p class="psc-clause-p">For the professional service rendered, ${isHonorarium ? `<strong>${secondParty}</strong>` : '________________________'}, and ${(isHonorarium && coResearchersText) ? `<strong>${coResearchersText}</strong>` : '________________________'} are entitled to receive the amount of Four Thousand Five Hundred Pesos (Php 4,500.00) for the Study Leader, and Two Thousand Pesos (Php 2,000.00) for the Co-Researcher, subject to tax, to be released quarterly starting from ${isHonorarium ? `<strong>${startDateFormatted}</strong>` : '________________'}, after the conduct of quarterly project monitoring. However, payment of honoraria is not allowed for the Study Leader if he/she opts to claim de loading provisions.</p>
+      <p class="psc-clause-p">For the professional service rendered, ${isHonorarium ? `<u><strong>${secondParty}</strong></u>` : '________________________'}, and ${(isHonorarium && coResearchersText) ? `<u><strong>${coResearchersText}</strong></u>` : '________________________'} are entitled to receive the amount of Four Thousand Five Hundred Pesos (Php 4,500.00) for the Study Leader, and Two Thousand Pesos (Php 2,000.00) for the Co-Researcher, subject to tax, to be released quarterly starting from ${isHonorarium ? `<u><strong>${startDateFormatted}</strong></u>` : '________________'}, after the conduct of quarterly project monitoring. However, payment of honoraria is not allowed for the Study Leader if he/she opts to claim de loading provisions.</p>
       <p class="psc-clause-p">The payment of the last quarter’s honorarium shall be released once the project cost is liquidated and a Research Terminal Report is submitted by the Second Party. All unliquidated Project expenses and non-submission of reports shall be used as basis for the recommending approval of the Vice President for RESEL in the Accountability Clearance Form for all faculty members conducting institutional research projects.</p>
     </div>
     ${pageFooter(2)}
@@ -524,7 +529,7 @@ const renderContract = ({
     ${pageHeader(3)}
     <div class="psc-content">
       <div class="psc-clause-heading">5. PROJECT COST and SCHEDULE OF RELEASES</div>
-      <p class="psc-clause-p">The Second Party agrees to work within an approved operating budget of <strong>${budgetInWords} Pesos (Php ${budgetFormatted})</strong>. The funding for Project operations shall be released in accordance with the accounting laws and procedures of the government.</p>
+      <p class="psc-clause-p">The Second Party agrees to work within an approved operating budget of <u><strong>${budgetInWords} Pesos (Php ${budgetFormatted})</strong></u>. The funding for Project operations shall be released in accordance with the accounting laws and procedures of the government.</p>
 
       <div class="psc-clause-heading">6. MANAGEMENT and ADMINISTRATIVE SUPPORT</div>
       <p class="psc-clause-p">The First Party, through the RDEC and the Administration Office, shall provide the Second Party all the needed administrative support for the attainment of the objectives of the Project and compliance with all expected output and deliverables, including the fulfillment of the liquidation reports.</p>
@@ -537,7 +542,7 @@ const renderContract = ({
       <p class="psc-clause-p">The First Party retains the right of any presentation and publication resulting from the Project. Furthermore, in any public presentation or publication resulting from the Project, the Second Party is to include the following acknowledgment: <em>‘This study is funded by Western Mindanao State University.’</em></p>
 
       <div class="psc-clause-heading">9. TEACHING DE-LOAD</div>
-      <p class="psc-clause-p">The First Party approves the granting of three (3) units Teaching de-loading to ${isDeloading ? `<strong>${secondParty}</strong>` : '____________________'} the First Semester and Second Semester of SY${isDeloading ? ` <strong>${schoolYear}</strong>` : '____________'}, per BOR Resolution No 170 S. 2015. This de-loading provision shall only be allowed to faculty without existing release time or those with existing release time of six (6) hours or less. In the event that the Second Party prefers to claim payment of the honorarium for the professional services rendered, he/she will not be entitled for Teaching de-loading.</p>
+      <p class="psc-clause-p">The First Party approves the granting of three (3) units Teaching de-loading to ${isDeloading ? `<u><strong>${secondParty}</strong></u>` : '____________________'} the First Semester and Second Semester of SY${isDeloading ? ` <u><strong>${schoolYear}</strong></u>` : '____________'}, per BOR Resolution No 170 S. 2015. This de-loading provision shall only be allowed to faculty without existing release time or those with existing release time of six (6) hours or less. In the event that the Second Party prefers to claim payment of the honorarium for the professional services rendered, he/she will not be entitled for Teaching de-loading.</p>
 
       <div class="psc-clause-heading">10. WORKING RELATIONSHIP</div>
       <p class="psc-clause-p">The Second Party shall report to the First Party through the RDEC, specifically through the RPDU-Monitoring and Evaluation unit designated for this purpose. In case the Second Party deems it needed, changes in the overall Project design/strategy or the general work plan/schedules or the timetable shall be cleared with the RDEC through the RDEC Director. The First Party may inquire into the progress of the Project through the RDEC Director.</p>
@@ -598,17 +603,20 @@ const renderContract = ({
           </div>
         </div>
 
-        ${coResearchersText ? `
+        ${coResearcherNames
+          .map(
+            (coName) => `
           <div class="psc-signatures-grid" style="margin-top: 6mm;">
+            <div></div>
             <div class="psc-signatory">
               <div style="height: 14mm;"></div>
-              <div class="psc-sig-line">${coResearchersText}</div>
+              <div class="psc-sig-line">${coName}</div>
               <p class="psc-sig-role">Co-Researcher<br><strong>(Second Party)</strong></p>
               <div class="psc-sig-date">Date: ________________________</div>
             </div>
-            <div></div>
-          </div>
-        ` : ''}
+          </div>`
+          )
+          .join('')}
 
         <div style="font-weight: 700; font-size: 11pt; margin-top: 8mm; margin-bottom: 2mm;">WITNESSES:</div>
         
@@ -659,24 +667,24 @@ const renderContract = ({
         </thead>
         <tbody>
           <tr>
-            <td>_________________________________</td>
-            <td>___________________________</td>
-            <td style="text-align: center;">______________________</td>
+            <td style="height: 8mm;">&nbsp;</td>
+            <td style="height: 8mm;">&nbsp;</td>
+            <td style="height: 8mm;">&nbsp;</td>
           </tr>
           <tr>
-            <td>_________________________________</td>
-            <td>___________________________</td>
-            <td style="text-align: center;">______________________</td>
+            <td style="height: 8mm;">&nbsp;</td>
+            <td style="height: 8mm;">&nbsp;</td>
+            <td style="height: 8mm;">&nbsp;</td>
           </tr>
           <tr>
-            <td>_________________________________</td>
-            <td>___________________________</td>
-            <td style="text-align: center;">______________________</td>
+            <td style="height: 8mm;">&nbsp;</td>
+            <td style="height: 8mm;">&nbsp;</td>
+            <td style="height: 8mm;">&nbsp;</td>
           </tr>
           <tr>
-            <td>_________________________________</td>
-            <td>___________________________</td>
-            <td style="text-align: center;">______________________</td>
+            <td style="height: 8mm;">&nbsp;</td>
+            <td style="height: 8mm;">&nbsp;</td>
+            <td style="height: 8mm;">&nbsp;</td>
           </tr>
         </tbody>
       </table>
@@ -695,15 +703,13 @@ const renderContract = ({
 
       <div class="notary-box">
         <div style="float: right; text-align: left; width: 60mm; border-top: 1px solid #111; padding-top: 2mm; margin-top: 8mm;">
-          <strong>Notary Public</strong><br>
-          <span style="font-size: 8pt; color: #475569;">Until December 31, 2026</span>
+          <strong>Notary Public</strong>
         </div>
         <div style="clear: both;"></div>
         <div style="margin-top: 6mm;">
           Doc. No. &nbsp;__________;<br>
           Page No. &nbsp;__________;<br>
-          Book No. &nbsp;__________;<br>
-          Series of &nbsp;2026.
+          Book No. &nbsp;__________;
         </div>
       </div>
     </div>
