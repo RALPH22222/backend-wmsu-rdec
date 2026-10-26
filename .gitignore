@@ -1,4 +1,8 @@
 /node_modules
 /sql/*
 !/sql/memorandums.sql
+!/sql/rpdu_head.sql
+!/sql/rpdu_official_forms.sql
+!/sql/proposal_funding_assignment_guard.sql
+!/sql/secure_pipeline_documents.sql
 .env

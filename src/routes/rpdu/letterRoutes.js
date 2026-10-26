@@ -241,8 +241,14 @@ router.post('/download-docx', async (req, res, next) => {
     } = req.body || {};
 
     let autofill = null;
-    if (conceptId && uuid.test(conceptId)) {
+    if (conceptId) {
+      if (typeof conceptId !== 'string' || !uuid.test(conceptId)) throw fail(400, 'Invalid concept proposal ID.');
       autofill = await fetchPscAutofillContext(db, conceptId);
+      if (!autofill) throw fail(404, 'Proposal not found.');
+      if (autofill.concept.proponent_id !== req.user.id) {
+        const actor = await single(db.from('users').select('role').eq('id', req.user.id).maybeSingle());
+        if (!['RPDU', 'ADMIN'].includes(actor?.role)) throw fail(404, 'Proposal not found.');
+      }
     }
 
     const mergedContractData = {

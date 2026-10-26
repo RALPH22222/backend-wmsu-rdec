@@ -1,15 +1,19 @@
 const { randomUUID } = require('node:crypto');
 
-const SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 365 * 5; // 5 years, same as contractRoutes.js
+const SIGNED_URL_TTL_SECONDS = 60 * 60;
 const EXTENSION_FOR_MIME = {
   'application/pdf': '.pdf',
   'application/msword': '.doc',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
 };
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
-/** Uploads a multer memory file and returns a long-lived signed URL. Object names never include the original file name. */
+/** Uploads a multer memory file. Authorized reads refresh its expiring link. */
 const storeFile = async (db, bucket, objectPath, file) => {
   const { error: uploadError } = await db.storage.from(bucket).upload(objectPath, file.buffer, { contentType: file.mimetype, upsert: false });
   if (uploadError) throw fail(503, `Storage upload failed: ${uploadError.message}`);
@@ -18,7 +22,11 @@ const storeFile = async (db, bucket, objectPath, file) => {
   return data.signedUrl;
 };
 
-const extensionOf = (file) => EXTENSION_FOR_MIME[file.mimetype] || '.pdf';
+const extensionOf = (file) => {
+  const extension = EXTENSION_FOR_MIME[file.mimetype];
+  if (!extension) throw fail(400, 'Unsupported document type.');
+  return extension;
+};
 
 const storeProposalFile = (db, detailedProposalId, kind, file) =>
   storeFile(db, 'proposals', `${detailedProposalId}/${kind}-${randomUUID()}${extensionOf(file)}`, file);
@@ -37,4 +45,43 @@ const storeExternalFundingFile = async (db, requestId, kind, file) => {
   return objectPath;
 };
 
-module.exports = { storeProposalFile, storeReviewFile, storeConceptFile, storeExternalFundingFile, SIGNED_URL_TTL_SECONDS };
+/** Call only on an authorized, role-filtered response; never sign client-supplied URLs. */
+const refreshDocumentUrls = async (db, value) => {
+  const origin = new URL(process.env.SUPABASE_URL).origin;
+  const signed = new Map();
+  const urlFields = new Set([
+    'manuscriptUrl', 'revisedFileUrl', 'actionSheetFileUrl', 'revisionHistoryFileUrl',
+    'assessmentFileUrl', 'actionSheetUrl', 'fileUrl', 'scoresheetFileUrl',
+    'detailed_file_url', 'revised_file_url', 'action_sheet_file_url', 'revision_history_file_url',
+    'assessment_file_url', 'action_sheet_url', 'scoresheet_file_url',
+  ]);
+  const visit = async (item, field) => {
+    if (Array.isArray(item)) return Promise.all(item.map((child) => visit(child, field)));
+    if (item && typeof item === 'object') {
+      return Object.fromEntries(await Promise.all(Object.entries(item).map(async ([key, child]) => [key, await visit(child, key)])));
+    }
+    if (typeof item !== 'string' || !urlFields.has(field)) return item;
+    let url;
+    try { url = new URL(item); } catch { return item; }
+    if (url.origin !== origin || url.username || url.password) return item;
+    const match = /^\/storage\/v1\/object\/(?:sign|public|authenticated)\/(proposals|reviews)\/(.+)$/.exec(url.pathname);
+    if (!match) return item;
+    let objectPath;
+    try { objectPath = decodeURIComponent(match[2]); } catch { throw fail(503, 'Invalid stored document path.'); }
+    if (objectPath.split('/').some((part) => !part || part === '.' || part === '..') || /[\\\x00-\x1f%]/.test(objectPath)) {
+      throw fail(503, 'Invalid stored document path.');
+    }
+    const key = `${match[1]}/${objectPath}`;
+    if (!signed.has(key)) {
+      signed.set(key, (async () => {
+        const { data, error } = await db.storage.from(match[1]).createSignedUrl(objectPath, SIGNED_URL_TTL_SECONDS);
+        if (error || !data?.signedUrl) throw fail(503, 'Unable to open the stored document. Refresh and try again.');
+        return data.signedUrl;
+      })());
+    }
+    return signed.get(key);
+  };
+  return visit(value);
+};
+
+module.exports = { storeProposalFile, storeReviewFile, storeConceptFile, storeExternalFundingFile, refreshDocumentUrls, SIGNED_URL_TTL_SECONDS };

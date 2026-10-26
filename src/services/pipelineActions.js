@@ -42,6 +42,7 @@ const mustLoad = async (db, proposalId) => {
 const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
   const row = await mustLoad(db, proposalId);
   if (!queries.technicalReviewReady(row)) throw fail(409, 'AIHR clearance and any required en banc approval are needed before technical review.');
+  if (!row.funding_classification) throw fail(409, 'Set the proposal funding classification before assigning evaluators.');
   const { data: candidate, error } = await db.from('users').select('id, role, department_id').eq('id', evaluatorId).maybeSingle();
   if (error) throw fail(503, `Unable to read the evaluator: ${error.message}`);
   if (!candidate) throw fail(404, 'Evaluator not found.');
@@ -58,6 +59,7 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
   const { data: inserted, error: insertError } = await db.from('technical_reviews').insert({ detailed_proposal_id: row.id, evaluator_id: candidate.id, assigned_by: actorId, status: 'PENDING' }).select('id').single();
   if (insertError) {
     if (insertError.code === '23505') throw fail(409, 'Already assigned to this proposal');
+    if (insertError.code === '23514') throw fail(409, 'The proposal funding classification changed. Refresh before assigning evaluators.');
     throw fail(503, `Unable to save the assignment: ${insertError.message}`);
   }
 
@@ -305,27 +307,35 @@ const submitDetailedProposal = async (db, { conceptProposalId, userId, file }) =
   return queries.toProponentProposal(await mustLoad(db, proposalId));
 };
 
-const uploadRevision = async (db, { proposalId, userId, files, notes }) => {
+const uploadRevision = async (db, { proposalId, userId, files, notes, historyDraft, historyReviewed }) => {
   const row = await mustLoad(db, proposalId);
   if (row.proponent_id !== userId) throw fail(404, 'Detailed proposal not found.');
   const revised = files?.revised_file?.[0];
-  const history = files?.revision_history_file?.[0];
+  let history = files?.revision_history_file?.[0];
   const actionSheet = files?.action_sheet_file?.[0];
   if (!revised) throw fail(400, 'Attach the revised manuscript.');
   if (!actionSheet) throw fail(400, 'Attach the accomplished action sheet.');
-  if (!history) throw fail(400, 'Attach the revision history document.');
-  const text = typeof notes === 'string' ? notes.trim() : '';
+  if (history && historyDraft !== undefined) throw fail(400, 'Choose either an uploaded revision history or the compiler draft.');
+  if (!history && historyDraft === undefined) throw fail(400, 'Attach the revision history document or review a compiler draft.');
+  if (historyDraft !== undefined && historyReviewed !== 'true') throw fail(400, 'Confirm that you reviewed the compiled revision history before submitting.');
+  let text = typeof notes === 'string' ? notes.trim() : '';
   if (text.length > 5000) throw fail(400, 'Notes must be at most 5,000 characters.');
   const gate = rules.canUploadRevision(row.status);
   if (!gate.ok) throw fail(409, gate.reason);
 
   const revisionNumber = Math.max(0, ...(row.revisions || []).map((r) => r.revision_number)) + 1;
+  const submittedAt = new Date().toISOString();
+  if (!history) {
+    const { compileRevisionHistory, DOCX_MIME } = require('./revisionHistoryDocx');
+    history = { buffer: await compileRevisionHistory(db, row, historyDraft, { submittedAt }), originalname: `Revision_History_Revision_${revisionNumber}.docx`, mimetype: DOCX_MIME };
+    text = (typeof historyDraft === 'string' ? JSON.parse(historyDraft) : historyDraft).currentRemarks.trim();
+  }
   const [revisedUrl, actionSheetUrl, historyUrl] = await Promise.all([
     storeProposalFile(db, row.id, `revision-${revisionNumber}`, revised),
     storeProposalFile(db, row.id, `revision-action-sheet-${revisionNumber}`, actionSheet),
     storeProposalFile(db, row.id, `revision-history-${revisionNumber}`, history),
   ]);
-  const { data: inserted, error: insertError } = await db.from('proposal_revisions').insert({ detailed_proposal_id: row.id, revision_number: revisionNumber, revised_file_url: revisedUrl, action_sheet_file_url: actionSheetUrl, revision_history_file_url: historyUrl, proponent_notes: text || null }).select('id').single();
+  const { data: inserted, error: insertError } = await db.from('proposal_revisions').insert({ detailed_proposal_id: row.id, revision_number: revisionNumber, revised_file_url: revisedUrl, action_sheet_file_url: actionSheetUrl, revision_history_file_url: historyUrl, proponent_notes: text || null, submitted_at: submittedAt }).select('id').single();
   if (insertError) {
     if (insertError.code === '23505') throw fail(409, 'Another revision was just uploaded for this proposal. Refresh and try again.');
     throw fail(503, `Unable to save the revision: ${insertError.message}`);

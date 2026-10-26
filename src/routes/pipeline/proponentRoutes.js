@@ -5,8 +5,9 @@ const { requireRole } = require('../../middlewares/auth/requireRole');
 const { uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision } = require('../../middlewares/upload/pipelineUpload');
 const queries = require('../../services/pipelineQueries');
 const actions = require('../../services/pipelineActions');
-const { parseRound } = require('../../services/pipelineRules');
-const { storeExternalFundingFile } = require('../../services/pipelineStorage');
+const { parseRound, canUploadRevision } = require('../../services/pipelineRules');
+const { storeExternalFundingFile, refreshDocumentUrls } = require('../../services/pipelineStorage');
+const { compileRevisionHistory, DOCX_MIME } = require('../../services/revisionHistoryDocx');
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -75,7 +76,7 @@ router.get('/my-proposals', ...proponentOnly, async (req, res, next) => {
       queries.listProposalGraphs(req.db, { proponentId: req.user.id }),
       queries.listMyConcepts(req.db, req.user.id),
     ]);
-    res.json({ success: true, data: { proposals: rows.map(queries.toProponentProposal), ...concepts } });
+    res.json({ success: true, data: await refreshDocumentUrls(req.db, { proposals: rows.map(queries.toProponentProposal), ...concepts }) });
   } catch (error) { next(error); }
 });
 
@@ -84,15 +85,31 @@ router.post('/proposals', ...proponentOnly, uploadDetailedProposal, async (req, 
     const conceptProposalId = req.body?.conceptProposalId;
     if (typeof conceptProposalId !== 'string' || !uuid.test(conceptProposalId)) return res.status(400).json({ success: false, message: 'Invalid concept proposal ID.' });
     const proposal = await actions.submitDetailedProposal(req.db, { conceptProposalId, userId: req.user.id, file: req.files?.detailed_file?.[0] });
-    res.status(201).json({ success: true, data: proposal });
+    res.status(201).json({ success: true, data: await refreshDocumentUrls(req.db, proposal) });
   } catch (error) { next(error); }
 });
 
 router.post('/proposals/:id/revisions', ...proponentOnly, uploadRevision, async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid proposal ID.' });
-    const proposal = await actions.uploadRevision(req.db, { proposalId: req.params.id, userId: req.user.id, files: req.files || {}, notes: req.body?.notes });
-    res.status(201).json({ success: true, data: proposal });
+    const proposal = await actions.uploadRevision(req.db, { proposalId: req.params.id, userId: req.user.id, files: req.files || {}, notes: req.body?.notes, historyDraft: req.body?.revision_history_draft, historyReviewed: req.body?.history_reviewed });
+    res.status(201).json({ success: true, data: await refreshDocumentUrls(req.db, proposal) });
+  } catch (error) { next(error); }
+});
+
+router.post('/my-proposals/:id/revision-history/draft', ...proponentOnly, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid proposal ID.' });
+    const proposal = await queries.loadProposalGraph(req.db, req.params.id);
+    if (!proposal || proposal.proponent_id !== req.user.id) return res.status(404).json({ success: false, message: 'Detailed proposal not found.' });
+    const gate = canUploadRevision(proposal.status);
+    if (!gate.ok) return res.status(409).json({ success: false, message: gate.reason });
+    const buffer = await compileRevisionHistory(req.db, proposal, req.body);
+    res.setHeader('Content-Type', DOCX_MIME);
+    res.setHeader('Content-Disposition', 'attachment; filename="Revision_History_FR-009.01_Draft.docx"');
+    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(buffer);
   } catch (error) { next(error); }
 });
 
@@ -102,7 +119,7 @@ router.post('/my-proposals/:id/clarifications', ...proponentOnly, async (req, re
     const round = parseRound(req.body?.round);
     if (!round) return res.status(400).json({ success: false, message: 'Invalid round.' });
     const proposal = await actions.postClarification(req.db, { proposalId: req.params.id, round, userId: req.user.id, role: 'PROPONENT', body: req.body?.body });
-    res.status(201).json({ success: true, data: proposal });
+    res.status(201).json({ success: true, data: await refreshDocumentUrls(req.db, proposal) });
   } catch (error) { next(error); }
 });
 

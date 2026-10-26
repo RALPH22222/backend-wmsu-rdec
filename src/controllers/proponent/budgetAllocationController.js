@@ -1,88 +1,80 @@
 const supabase = require('../../config/supabase');
+const { randomUUID } = require('node:crypto');
 
 const isUuid = (str) => {
   return typeof str === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(str);
 };
 
-const SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 365 * 5; // 5 years
+const SIGNED_URL_TTL_SECONDS = 60 * 60;
+const MAX_PDF_BYTES = 15 * 1024 * 1024;
+const fail = (status, message) => Object.assign(new Error(message), { status });
 
-/**
- * Convert any legacy /storage/v1/object/public/proposals/... URL into a valid signed URL
- * because the 'proposals' bucket in Supabase is private (public: false).
- */
-const ensureSignedBudgetPdfUrl = async (db, rawUrl, allocationId = null) => {
-  if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.includes('placeholder.wmsu.edu.ph')) {
-    return rawUrl || null;
-  }
-  const publicPrefix = '/storage/v1/object/public/proposals/';
-  const idx = rawUrl.indexOf(publicPrefix);
-  if (idx === -1) {
-    return rawUrl;
-  }
-  const objectPath = decodeURIComponent(rawUrl.slice(idx + publicPrefix.length).split('?')[0]);
+const supabaseOriginOf = () => {
   try {
-    const { data, error } = await db.storage
-      .from('proposals')
-      .createSignedUrl(objectPath, SIGNED_URL_TTL_SECONDS);
-    if (!error && data?.signedUrl) {
-      if (allocationId) {
-        await db
-          .from('budget_allocations')
-          .update({ budget_pdf_url: data.signedUrl })
-          .eq('id', allocationId);
-      }
-      return data.signedUrl;
-    }
-  } catch (err) {
-    console.warn('Could not sign legacy public budget PDF URL:', err.message);
-  }
-  return rawUrl;
-};
-
-/**
- * Upload base64 PDF to Supabase storage if provided
- */
-const uploadBudgetPdf = async (db, detailedProposalId, pdfFile) => {
-  if (!pdfFile || !pdfFile.dataUrl) return null;
-  if (typeof pdfFile.dataUrl === 'string' && pdfFile.dataUrl.startsWith('http')) {
-    return ensureSignedBudgetPdfUrl(db, pdfFile.dataUrl);
-  }
-  try {
-    const matches = pdfFile.dataUrl.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
-    if (!matches || matches.length !== 3) return null;
-
-    const mimeType = matches[1];
-    const base64Data = matches[2];
-    const buffer = Buffer.from(base64Data, 'base64');
-    const safeName = (pdfFile.name || 'budget.pdf').replace(/[^a-zA-Z0-9._-]/g, '_');
-    const filePath = `budgets/${detailedProposalId}/${Date.now()}_${safeName}`;
-
-    const { error: uploadErr } = await db.storage
-      .from('proposals')
-      .upload(filePath, buffer, {
-        contentType: mimeType || 'application/pdf',
-        upsert: true,
-      });
-
-    if (uploadErr) {
-      console.warn('Storage upload error for budget PDF:', uploadErr.message);
-      return null;
-    }
-
-    const { data: signedData, error: signErr } = await db.storage
-      .from('proposals')
-      .createSignedUrl(filePath, SIGNED_URL_TTL_SECONDS);
-
-    if (signErr || !signedData?.signedUrl) {
-      console.warn('Signed URL error for budget PDF:', signErr?.message);
-      return null;
-    }
-
-    return signedData.signedUrl;
-  } catch (err) {
-    console.error('Failed to process and upload budget PDF:', err);
+    return process.env.SUPABASE_URL ? new URL(process.env.SUPABASE_URL).origin : null;
+  } catch {
     return null;
   }
+};
+
+const budgetObjectPath = (rawUrl, allowedIds) => {
+  if (typeof rawUrl !== 'string' || rawUrl !== rawUrl.trim()) throw fail(400, 'Invalid budget document link.');
+  let url;
+  let objectPath;
+  try {
+    url = new URL(rawUrl);
+    const rawPath = rawUrl.replace(/^https?:\/\/[^/?#]+/i, '').split(/[?#]/)[0];
+    const origin = supabaseOriginOf();
+    if (!origin || url.origin !== origin || url.username || url.password || url.hash || rawPath !== url.pathname) throw new Error();
+    const match = /^\/storage\/v1\/object\/(?:public|sign|authenticated)\/proposals\/(.+)$/.exec(url.pathname);
+    if (!match || /%2f|%5c/i.test(match[1])) throw new Error();
+    objectPath = decodeURIComponent(match[1]);
+  } catch {
+    throw fail(400, 'Invalid budget document link.');
+  }
+  const parts = objectPath.split('/');
+  if (parts.length < 3 || parts[0] !== 'budgets' || !allowedIds.includes(parts[1])
+    || parts.some((part) => !part || part === '.' || part === '..') || /[\\\x00-\x1f%]/.test(objectPath)) {
+    throw fail(400, 'The budget document does not belong to this proposal.');
+  }
+  return objectPath;
+};
+
+/** Re-sign only a saved, authorized budget reference; never persist a temporary read URL. */
+const ensureSignedBudgetPdfUrl = async (db, rawUrl, allowedIds) => {
+  if (!rawUrl || rawUrl.includes('placeholder.wmsu.edu.ph')) return rawUrl || null;
+  let url;
+  try { url = new URL(rawUrl); } catch { return rawUrl; }
+  const origin = supabaseOriginOf();
+  if (!origin || url.origin !== origin) return rawUrl;
+  const objectPath = budgetObjectPath(rawUrl, allowedIds);
+  const { data, error } = await db.storage.from('proposals').createSignedUrl(objectPath, SIGNED_URL_TTL_SECONDS);
+  if (error || !data?.signedUrl) throw fail(503, 'Unable to open the budget document. Try again later.');
+  return data.signedUrl;
+};
+
+const uploadBudgetPdf = async (db, detailedProposalId, pdfFile, savedUrl, allowedIds) => {
+  if (!pdfFile || typeof pdfFile.dataUrl !== 'string') throw fail(400, 'Attach a valid PDF budget document.');
+  if (/^https?:\/\//i.test(pdfFile.dataUrl)) {
+    if (!savedUrl || budgetObjectPath(pdfFile.dataUrl, allowedIds) !== budgetObjectPath(savedUrl, allowedIds)) {
+      throw fail(400, 'Keep the saved budget document or upload a new PDF.');
+    }
+    return ensureSignedBudgetPdfUrl(db, savedUrl, allowedIds);
+  }
+  const matches = /^data:application\/pdf;base64,([A-Za-z0-9+/]+={0,2})$/.exec(pdfFile.dataUrl);
+  if (!matches) throw fail(400, 'Budget document must be a PDF.');
+  if (matches[1].length > Math.ceil(MAX_PDF_BYTES / 3) * 4) throw fail(400, 'Budget PDF must not exceed 15 MB.');
+  const buffer = Buffer.from(matches[1], 'base64');
+  if (!buffer.length || buffer.length > MAX_PDF_BYTES || buffer.toString('base64') !== matches[1] || buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    throw fail(400, 'Attach a valid PDF budget document of at most 15 MB.');
+  }
+  const safeName = (typeof pdfFile.name === 'string' ? pdfFile.name : 'budget.pdf').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const filePath = `budgets/${detailedProposalId}/${randomUUID()}_${safeName}`;
+  const { error: uploadErr } = await db.storage.from('proposals').upload(filePath, buffer, { contentType: 'application/pdf', upsert: false });
+  if (uploadErr) throw fail(503, 'Unable to upload the budget PDF. Try again later.');
+  const { data, error } = await db.storage.from('proposals').createSignedUrl(filePath, SIGNED_URL_TTL_SECONDS);
+  if (error || !data?.signedUrl) throw fail(503, 'Unable to open the uploaded budget PDF. Try again later.');
+  return data.signedUrl;
 };
 
 /**
@@ -96,23 +88,39 @@ const submitBudgetAllocation = async (req, res) => {
     }
 
     const db = supabase.admin || req.scopedSupabase || supabase;
+    const { data: actor, error: actorError } = await db.from('users').select('role').eq('id', userId).maybeSingle();
+    if (actorError) throw actorError;
+    if (!['PROPONENT', 'RPDU', 'ADMIN'].includes(actor?.role)) throw fail(403, 'Proponent, RPDU or ADMIN access required.');
+    const isStaff = ['RPDU', 'ADMIN'].includes(actor.role);
     const {
       proposalId,
       totalLineItemAmount,
       libItems = [],
       metadata = {},
       pdfFile = null,
-    } = req.body;
+    } = req.body || {};
+
+    const hasExplicitProposal = proposalId !== undefined && proposalId !== null && proposalId !== '';
+    if (hasExplicitProposal && !isUuid(proposalId)) throw fail(400, 'Invalid proposal ID.');
+    let authorizedDetail = null;
+    let authorizedConcept = null;
+    if (hasExplicitProposal) {
+      const detail = await db.from('detailed_proposals').select('id, concept_proposal_id, proponent_id').eq('id', proposalId).maybeSingle();
+      if (detail.error) throw detail.error;
+      authorizedDetail = detail.data;
+      if (authorizedDetail) {
+        if (!isStaff && authorizedDetail.proponent_id !== userId) throw fail(404, 'Proposal not found.');
+      } else {
+        const concept = await db.from('concept_proposals').select('id, proponent_id').eq('id', proposalId).maybeSingle();
+        if (concept.error) throw concept.error;
+        authorizedConcept = concept.data;
+        if (!authorizedConcept || (!isStaff && authorizedConcept.proponent_id !== userId)) throw fail(404, 'Proposal not found.');
+      }
+    }
 
     const totalAmount = Number(totalLineItemAmount) || 0;
 
-    // 1. Upload PDF file if provided so URL can be used across proposal records
-    let budgetPdfUrl = null;
-    if (pdfFile) {
-      budgetPdfUrl = await uploadBudgetPdf(db, proposalId || userId, pdfFile);
-    }
-
-    const defaultDocUrl = budgetPdfUrl || 'https://placeholder.wmsu.edu.ph/documents/budget-allocation-document.pdf';
+    const defaultDocUrl = 'https://placeholder.wmsu.edu.ph/documents/budget-allocation-document.pdf';
 
     // 2. Resolve or Create detailed_proposals row
     let detailedProposalId = null;
@@ -120,22 +128,14 @@ const submitBudgetAllocation = async (req, res) => {
 
     if (isUuid(proposalId)) {
       // Check if proposalId is directly a detailed_proposals ID
-      const { data: directDp } = await db
-        .from('detailed_proposals')
-        .select('id, concept_proposal_id')
-        .eq('id', proposalId)
-        .maybeSingle();
+      const directDp = authorizedDetail;
 
       if (directDp) {
         detailedProposalId = directDp.id;
         conceptProposalId = directDp.concept_proposal_id;
       } else {
         // Check if proposalId is a concept_proposals ID
-        const { data: cp } = await db
-          .from('concept_proposals')
-          .select('id, proponent_id')
-          .eq('id', proposalId)
-          .maybeSingle();
+        const cp = authorizedConcept;
 
         if (cp) {
           conceptProposalId = cp.id;
@@ -167,7 +167,7 @@ const submitBudgetAllocation = async (req, res) => {
       }
     }
 
-    // Fallback: If not UUID or not found, associate with proponent's latest concept proposal or fallback
+    // With no explicit proposal, preserve the existing latest-own-proposal workflow.
     if (!detailedProposalId) {
       const { data: userCp } = await db
         .from('concept_proposals')
@@ -276,12 +276,20 @@ const submitBudgetAllocation = async (req, res) => {
       }
     }
 
-    // 3. Upsert budget_allocations row
-    const { data: existingAlloc } = await db
+    const { data: resolvedDetail, error: resolvedError } = await db.from('detailed_proposals')
+      .select('id, proponent_id, concept_proposal_id').eq('id', detailedProposalId).maybeSingle();
+    if (resolvedError) throw resolvedError;
+    if (!resolvedDetail || (!isStaff && resolvedDetail.proponent_id !== userId)) throw fail(404, 'Proposal not found.');
+
+    // Storage is reached only after proposal ownership and the saved allocation are resolved.
+    const { data: existingAlloc, error: existingAllocError } = await db
       .from('budget_allocations')
       .select('id, budget_pdf_url, is_approved')
       .eq('detailed_proposal_id', detailedProposalId)
       .maybeSingle();
+    if (existingAllocError) throw existingAllocError;
+    const allowedBudgetIds = [detailedProposalId, conceptProposalId, resolvedDetail.proponent_id].filter(Boolean);
+    const budgetPdfUrl = pdfFile ? await uploadBudgetPdf(db, detailedProposalId, pdfFile, existingAlloc?.budget_pdf_url, allowedBudgetIds) : null;
 
     let allocationId = existingAlloc?.id;
     const isExplicitlyRemovingPdf = Object.prototype.hasOwnProperty.call(req.body, 'pdfFile') && req.body.pdfFile === null;
@@ -443,11 +451,11 @@ const submitBudgetAllocation = async (req, res) => {
       },
     });
   } catch (err) {
-    console.error('Failed to submit budget allocation to database:', err);
-    return res.status(500).json({
+    if (!err.status) console.error('Failed to submit budget allocation to database:', err);
+    return res.status(err.status || 500).json({
       success: false,
-      message: 'Failed to record budget allocation in database.',
-      error: err.message,
+      message: err.status ? err.message : 'Failed to record budget allocation in database.',
+      ...(!err.status ? { error: err.message } : {}),
     });
   }
 };
@@ -463,33 +471,39 @@ const getBudgetAllocationByProposal = async (req, res) => {
     }
 
     const db = supabase.admin || req.scopedSupabase || supabase;
-    let detailedProposalId = null;
+    let detailedProposal = null;
 
     if (isUuid(proposalId)) {
       const { data: directDp } = await db
         .from('detailed_proposals')
-        .select('id')
+        .select('id, proponent_id, concept_proposal_id')
         .eq('id', proposalId)
         .maybeSingle();
 
       if (directDp) {
-        detailedProposalId = directDp.id;
+        detailedProposal = directDp;
       } else {
         const { data: cpDps } = await db
           .from('detailed_proposals')
-          .select('id')
+          .select('id, proponent_id, concept_proposal_id')
           .eq('concept_proposal_id', proposalId)
           .order('updated_at', { ascending: false });
 
         if (cpDps && cpDps.length > 0) {
-          detailedProposalId = cpDps[0].id;
+          detailedProposal = cpDps[0];
         }
       }
     }
 
-    if (!detailedProposalId) {
+    if (!detailedProposal) {
       return res.status(200).json({ success: true, data: null });
     }
+    if (detailedProposal.proponent_id !== req.user.id) {
+      const { data: actor, error } = await db.from('users').select('role').eq('id', req.user.id).maybeSingle();
+      if (error) throw error;
+      if (!['RPDU', 'ADMIN'].includes(actor?.role)) return res.status(200).json({ success: true, data: null });
+    }
+    const detailedProposalId = detailedProposal.id;
 
     const { data: allocs, error: aErr } = await db
       .from('budget_allocations')
@@ -558,7 +572,7 @@ const getBudgetAllocationByProposal = async (req, res) => {
       }
     }
 
-    const signedPdfUrl = await ensureSignedBudgetPdfUrl(db, alloc.budget_pdf_url, alloc.id);
+    const signedPdfUrl = await ensureSignedBudgetPdfUrl(db, alloc.budget_pdf_url, [detailedProposalId, detailedProposal.concept_proposal_id, detailedProposal.proponent_id].filter(Boolean));
     const hasSignedPdf = Boolean(
       signedPdfUrl && !String(signedPdfUrl).includes('placeholder.wmsu.edu.ph')
     );

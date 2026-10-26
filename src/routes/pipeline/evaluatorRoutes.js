@@ -4,6 +4,9 @@ const { requireRole } = require('../../middlewares/auth/requireRole');
 const { uploadReviewSubmission } = require('../../middlewares/upload/pipelineUpload');
 const queries = require('../../services/pipelineQueries');
 const actions = require('../../services/pipelineActions');
+const { refreshDocumentUrls } = require('../../services/pipelineStorage');
+const { assessmentFormFor } = require('../../services/fundingClassification');
+const { DOCX_MIME, downloadOfficialForm } = require('../../services/officialForms');
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -22,7 +25,7 @@ const myReviews = async (db, userId) => {
 router.use('/my-reviews', requireAuth, requireRole('EVALUATOR'));
 
 router.get('/my-reviews', async (req, res, next) => {
-  try { res.json({ success: true, data: await myReviews(req.db, req.user.id) }); } catch (error) { next(error); }
+  try { res.json({ success: true, data: await refreshDocumentUrls(req.db, await myReviews(req.db, req.user.id)) }); } catch (error) { next(error); }
 });
 
 router.get('/my-reviews/:reviewId', async (req, res, next) => {
@@ -30,7 +33,32 @@ router.get('/my-reviews/:reviewId', async (req, res, next) => {
     if (!uuid.test(req.params.reviewId)) return res.status(400).json({ success: false, message: 'Invalid review ID.' });
     const review = (await myReviews(req.db, req.user.id)).find((item) => item.id === req.params.reviewId);
     if (!review) return res.status(404).json({ success: false, message: 'Assigned review not found.' });
-    res.json({ success: true, data: review });
+    res.json({ success: true, data: await refreshDocumentUrls(req.db, review) });
+  } catch (error) { next(error); }
+});
+
+router.get('/my-reviews/:reviewId/assessment-template', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.reviewId)) return res.status(400).json({ success: false, message: 'Invalid review ID.' });
+    const loadAssignment = () => req.db.from('technical_reviews')
+      .select('id, accepted_at, proposal:detailed_proposals!technical_reviews_detailed_proposal_id_fkey(funding_classification)')
+      .eq('id', req.params.reviewId).eq('evaluator_id', req.user.id).maybeSingle();
+    const assignment = await loadAssignment();
+    if (assignment.error) throw actions.fail(503, 'Unable to read the assigned review.');
+    if (!assignment.data) throw actions.fail(404, 'Assigned review not found.');
+    if (!assignment.data.accepted_at) throw actions.fail(409, 'Accept the invitation before downloading the assessment form.');
+    const proposal = Array.isArray(assignment.data.proposal) ? assignment.data.proposal[0] : assignment.data.proposal;
+    const form = assessmentFormFor(proposal?.funding_classification);
+    if (!form) throw actions.fail(409, 'Ask RPDU to set the proposal funding classification before downloading the assessment form.');
+    const buffer = await downloadOfficialForm(req.db, form.key, form.label);
+    const current = await loadAssignment();
+    if (current.error) throw actions.fail(503, 'Unable to confirm the assigned review.');
+    if (!current.data) throw actions.fail(404, 'Assigned review not found.');
+    const currentProposal = Array.isArray(current.data.proposal) ? current.data.proposal[0] : current.data.proposal;
+    if (!current.data.accepted_at || currentProposal?.funding_classification !== proposal.funding_classification) {
+      throw actions.fail(409, 'The review changed. Refresh before downloading the assessment form.');
+    }
+    res.set('Content-Type', DOCX_MIME).set('Cache-Control', 'private, no-store').attachment(form.label).send(buffer);
   } catch (error) { next(error); }
 });
 
@@ -38,7 +66,7 @@ router.post('/my-reviews/:reviewId/submissions', uploadReviewSubmission, async (
   try {
     if (!uuid.test(req.params.reviewId)) return res.status(400).json({ success: false, message: 'Invalid review ID.' });
     const result = await actions.submitReview(req.db, { reviewId: req.params.reviewId, userId: req.user.id, body: req.body || {}, files: req.files || {} });
-    res.status(201).json({ success: true, data: result.review, roundOutcome: result.roundOutcome });
+    res.status(201).json({ success: true, data: await refreshDocumentUrls(req.db, result.review), roundOutcome: result.roundOutcome });
   } catch (error) { next(error); }
 });
 
@@ -46,7 +74,7 @@ router.post('/my-reviews/:reviewId/response', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.reviewId)) return res.status(400).json({ success: false, message: 'Invalid review ID.' });
     const result = await actions.respondToInvitation(req.db, { reviewId: req.params.reviewId, userId: req.user.id, body: req.body || {} });
-    res.json({ success: true, data: result.accepted ? result.review : { declined: true } });
+    res.json({ success: true, data: result.accepted ? await refreshDocumentUrls(req.db, result.review) : { declined: true } });
   } catch (error) { next(error); }
 });
 

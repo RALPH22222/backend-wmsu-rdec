@@ -4,6 +4,7 @@ const { requireAuth } = require('../../middlewares/auth/requireAuth');
 
 const { fetchScreeningProposals } = require('../../services/screeningProposals');
 const { validateScreeningReview } = require('../../services/screeningValidation');
+const { refreshDocumentUrls } = require('../../services/pipelineStorage');
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -27,7 +28,7 @@ router.use(async (req, res, next) => {
 
 router.get('/proposals', async (req, res, next) => {
   try {
-    res.json({ success: true, data: await fetchScreeningProposals(req.screeningDb) });
+    res.json({ success: true, data: await refreshDocumentUrls(req.screeningDb, await fetchScreeningProposals(req.screeningDb)) });
   } catch (error) { next(error); }
 });
 
@@ -36,7 +37,7 @@ router.get('/proposals/:id', async (req, res, next) => {
     if (!uuid.test(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid proposal ID.' });
     const proposal = await fetchScreeningProposals(req.screeningDb, req.params.id);
     if (!proposal) return res.status(404).json({ success: false, message: 'Concept proposal not found.' });
-    res.json({ success: true, data: proposal });
+    res.json({ success: true, data: await refreshDocumentUrls(req.screeningDb, proposal) });
   } catch (error) { next(error); }
 });
 router.put('/proposals/:id', async (req, res, next) => {
@@ -63,7 +64,7 @@ router.put('/proposals/:id', async (req, res, next) => {
       reviewed_at: new Date().toISOString(),
     };
     await query(req.screeningDb.from('preliminary_screenings').upsert(payload, { onConflict: 'proposal_id' }).select('id'));
-    res.json({ success: true, data: await fetchScreeningProposals(req.screeningDb, req.params.id) });
+    res.json({ success: true, data: await refreshDocumentUrls(req.screeningDb, await fetchScreeningProposals(req.screeningDb, req.params.id)) });
   } catch (error) { next(error); }
 });
 

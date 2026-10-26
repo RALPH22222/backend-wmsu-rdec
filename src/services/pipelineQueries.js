@@ -2,6 +2,7 @@ const rules = require('./pipelineRules');
 const aihrRules = require('./aihrRules');
 const { CODES } = require('./letterTemplates');
 const { listEvaluatorProfiles, toEvaluatorProfile } = require('./evaluatorProfiles');
+const { assessmentFormFor, canSetFundingClassification } = require('./fundingClassification');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -12,7 +13,7 @@ const departmentOf = (person) => one(person?.departments)?.name || person?.colle
 const EN_BANC_NOTICE_CODE = CODES.enBanc || 'EN_BANC_NOTICE';
 
 const GRAPH_SELECT = `
-  id, concept_proposal_id, proponent_id, detailed_file_url, submitted_at, updated_at, status, current_round,
+  id, concept_proposal_id, proponent_id, detailed_file_url, submitted_at, updated_at, status, current_round, funding_classification,
   concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, screening:preliminary_screenings(decision), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), letters:official_letters(id, template_code, reviewIds:template_variables->reviewIds)),
   proponent:users!detailed_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
   reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, accepted_at, created_at, updated_at,
@@ -178,6 +179,8 @@ const toRpduProposal = (row) => {
   const clarifications = clarificationsOf(row, true);
   return {
     ...base(row),
+    fundingClassification: row.funding_classification || null,
+    canSetFundingClassification: canSetFundingClassification(row),
     conceptProposalId: row.concept_proposal_id, updatedAt: row.updated_at,
     proponent: { id: row.proponent_id, name: fullName(one(row.proponent)) || 'Unknown proponent', department: departmentOf(one(row.proponent)) },
     panel,
@@ -202,6 +205,8 @@ const toBlindReview = (row, reviewId) => {
   const hasSubmissionThisRound = submissions.some((s) => s.round === row.current_round);
   return {
     id: review.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || 'Untitled proposal', blindLabel: review.blindLabel,
+    fundingClassification: row.funding_classification || null,
+    assessmentTemplateLabel: assessmentFormFor(row.funding_classification)?.label || null,
     proposalStatus: row.status, currentRound: row.current_round,
     canSubmit: rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound, accepted: Boolean(review.accepted_at) }).ok,
     invitation: {

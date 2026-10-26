@@ -2,20 +2,29 @@ const multer = require('multer');
 const path = require('path');
 
 const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15 MB, same as concept proposals
-const ALLOWED_MIME_TYPES = [
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-];
-const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx'];
+const DOCUMENT_EXTENSIONS = {
+  'application/pdf': ['.pdf'],
+  'application/msword': ['.doc'],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+};
+const IMAGE_EXTENSIONS = { 'image/jpeg': ['.jpg', '.jpeg'], 'image/png': ['.png'], 'image/webp': ['.webp'], 'image/gif': ['.gif'] };
 
-const fileFilter = (req, file, cb) => {
+const fileFilter = (allowImages) => (req, file, cb) => {
   const ext = path.extname(file.originalname || '').toLowerCase();
-  if (ALLOWED_MIME_TYPES.includes(file.mimetype) && ALLOWED_EXTENSIONS.includes(ext)) return cb(null, true);
-  cb(Object.assign(new Error(`Invalid file type for "${file.fieldname}". Only PDF (.pdf) and Word documents (.doc, .docx) are allowed.`), { code: 'INVALID_FILE_TYPE' }), false);
+  const extensions = DOCUMENT_EXTENSIONS[file.mimetype] || (allowImages && IMAGE_EXTENSIONS[file.mimetype]);
+  if (extensions && extensions.includes(ext)) return cb(null, true);
+  const types = allowImages ? 'PDF, Word, JPEG, PNG, WebP, and GIF' : 'PDF and Word';
+  cb(Object.assign(new Error(`Invalid file type for "${file.fieldname}". Allowed: ${types}.`), { code: 'INVALID_FILE_TYPE' }), false);
 };
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: 3 }, fileFilter });
+const imageMatchesType = (file) => {
+  const buffer = file.buffer;
+  if (file.mimetype === 'image/jpeg') return buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]));
+  if (file.mimetype === 'image/png') return buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (file.mimetype === 'image/gif') return ['GIF87a', 'GIF89a'].includes(buffer.subarray(0, 6).toString('ascii'));
+  if (file.mimetype === 'image/webp') return buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+  return true;
+};
 
 const respondUploadError = (err, res) => {
   if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
@@ -27,18 +36,25 @@ const respondUploadError = (err, res) => {
   return res.status(400).json({ success: false, message: err.message || 'File upload failed', code: err.code || 'UPLOAD_FAILED' });
 };
 
-const fieldsMiddleware = (fields) => (req, res, next) => {
-  upload.fields(fields)(req, res, (err) => (err ? respondUploadError(err, res) : next()));
+const fieldsMiddleware = (fields, allowImages = false) => {
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: 3 }, fileFilter: fileFilter(allowImages) }).fields(fields);
+  return (req, res, next) => upload(req, res, (err) => {
+    if (err) return respondUploadError(err, res);
+    if (Object.values(req.files || {}).flat().some((file) => !imageMatchesType(file))) {
+      return respondUploadError(Object.assign(new Error('Image contents do not match the selected file type.'), { code: 'INVALID_FILE_TYPE' }), res);
+    }
+    next();
+  });
 };
 
-const uploadDetailedProposal = fieldsMiddleware([{ name: 'detailed_file', maxCount: 1 }]);
+const uploadDetailedProposal = fieldsMiddleware([{ name: 'detailed_file', maxCount: 1 }], true);
 const uploadExternalFundingRequest = fieldsMiddleware([
   { name: 'request_form_file', maxCount: 1 },
   { name: 'approval_letter_file', maxCount: 1 },
 ]);
 // Revision = revised manuscript + accomplished Proposal Action Sheet (FR-007.00) + Revision History (FR-009.01).
-const uploadRevision = fieldsMiddleware([{ name: 'revised_file', maxCount: 1 }, { name: 'action_sheet_file', maxCount: 1 }, { name: 'revision_history_file', maxCount: 1 }]);
-const uploadReviewSubmission = fieldsMiddleware([{ name: 'assessment_file', maxCount: 1 }, { name: 'action_sheet_file', maxCount: 1 }]);
+const uploadRevision = fieldsMiddleware([{ name: 'revised_file', maxCount: 1 }, { name: 'action_sheet_file', maxCount: 1 }, { name: 'revision_history_file', maxCount: 1 }], true);
+const uploadReviewSubmission = fieldsMiddleware([{ name: 'assessment_file', maxCount: 1 }, { name: 'action_sheet_file', maxCount: 1 }], true);
 // AIHR Result Summary (FR-003.00) uploaded by RPDU with the offline verdict.
 const uploadAihrScoresheet = fieldsMiddleware([{ name: 'scoresheet_file', maxCount: 1 }]);
 

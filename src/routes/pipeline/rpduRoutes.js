@@ -1,15 +1,21 @@
 const express = require('express');
 const { requireAuth, requireAuthWithoutCallWindow } = require('../../middlewares/auth/requireAuth');
-const { requireRole } = require('../../middlewares/auth/requireRole');
+const { requireRole, requireRpduHead } = require('../../middlewares/auth/requireRole');
 const queries = require('../../services/pipelineQueries');
 const actions = require('../../services/pipelineActions');
 const { parseRound } = require('../../services/pipelineRules');
 const { listReceivedExternalFundingRequests, getExternalFundingDocumentUrl } = require('../../services/externalFundingQueries');
 const { saveEvaluatorProfile } = require('../../services/evaluatorProfiles');
+const { refreshDocumentUrls } = require('../../services/pipelineStorage');
+const { saveFundingClassification } = require('../../services/fundingClassification');
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const badId = (res, what = 'ID') => res.status(400).json({ success: false, message: `Invalid ${what}.` });
+const proposalData = async (req, proposal) => ({
+  ...await refreshDocumentUrls(req.db, proposal),
+  canCheckRevision: req.role === 'ADMIN' || req.isRpduHead === true,
+});
 
 const externalFundingStaffOnly = [requireAuthWithoutCallWindow, requireRole('RPDU', 'ADMIN')];
 
@@ -31,7 +37,7 @@ router.use(requireAuth, requireRole('RPDU', 'ADMIN'));
 router.get('/proposals', async (req, res, next) => {
   try {
     const rows = await queries.listProposalGraphs(req.db);
-    res.json({ success: true, data: rows.map(queries.toRpduProposal) });
+    res.json({ success: true, data: await Promise.all(rows.map((row) => proposalData(req, queries.toRpduProposal(row)))) });
   } catch (error) { next(error); }
 });
 
@@ -40,7 +46,15 @@ router.get('/proposals/:id', async (req, res, next) => {
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
     const row = await queries.loadProposalGraph(req.db, req.params.id);
     if (!row) return res.status(404).json({ success: false, message: 'Detailed proposal not found.' });
-    res.json({ success: true, data: queries.toRpduProposal(row) });
+    res.json({ success: true, data: await proposalData(req, queries.toRpduProposal(row)) });
+  } catch (error) { next(error); }
+});
+
+router.put('/proposals/:id/funding-classification', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    const proposal = await saveFundingClassification(req.db, req.params.id, req.body?.fundingClassification);
+    res.json({ success: true, data: await proposalData(req, proposal) });
   } catch (error) { next(error); }
 });
 
@@ -61,7 +75,7 @@ router.post('/proposals/:id/reviews', async (req, res, next) => {
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
     if (typeof evaluatorId !== 'string' || !uuid.test(evaluatorId)) return badId(res, 'evaluator ID');
     const result = await actions.assignEvaluator(req.db, { proposalId: req.params.id, evaluatorId, actorId: req.user.id });
-    res.status(201).json({ success: true, data: result.proposal, warning: result.warning || null });
+    res.status(201).json({ success: true, data: await proposalData(req, result.proposal), warning: result.warning || null });
   } catch (error) { next(error); }
 });
 
@@ -69,17 +83,17 @@ router.delete('/reviews/:reviewId', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.reviewId)) return badId(res, 'assignment ID');
     const proposal = await actions.unassignEvaluator(req.db, { reviewId: req.params.reviewId, actorId: req.user.id });
-    res.json({ success: true, data: proposal });
+    res.json({ success: true, data: await proposalData(req, proposal) });
   } catch (error) { next(error); }
 });
 
-router.put('/proposals/:id/revisions/:revisionId/check', async (req, res, next) => {
+router.put('/proposals/:id/revisions/:revisionId/check', requireRpduHead, async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
     if (!uuid.test(req.params.revisionId)) return badId(res, 'revision ID');
     if (typeof req.body?.checked !== 'boolean') return res.status(400).json({ success: false, message: '`checked` must be true or false.' });
     const proposal = await actions.checkRevision(req.db, { proposalId: req.params.id, revisionId: req.params.revisionId, actorId: req.user.id, checked: req.body.checked, note: req.body.note });
-    res.json({ success: true, data: proposal });
+    res.json({ success: true, data: await proposalData(req, proposal) });
   } catch (error) { next(error); }
 });
 
@@ -87,7 +101,7 @@ router.post('/proposals/:id/forward', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
     const proposal = await actions.forwardToReo(req.db, { proposalId: req.params.id, actorId: req.user.id });
-    res.json({ success: true, data: proposal });
+    res.json({ success: true, data: await proposalData(req, proposal) });
   } catch (error) {
     if (error.items) return res.status(409).json({ success: false, message: error.message, items: error.items });
     next(error);
@@ -100,7 +114,7 @@ router.put('/proposals/:id/action-sheets/:round', async (req, res, next) => {
     const round = parseRound(req.params.round);
     if (!round) return badId(res, 'round');
     const proposal = await actions.buildActionSheet(req.db, { proposalId: req.params.id, round, actorId: req.user.id, body: { points: req.body?.points, otherComments: req.body?.otherComments } });
-    res.json({ success: true, data: proposal });
+    res.json({ success: true, data: await proposalData(req, proposal) });
   } catch (error) { next(error); }
 });
 
@@ -110,7 +124,7 @@ router.post('/proposals/:id/clarifications', async (req, res, next) => {
     const round = parseRound(req.body?.round);
     if (!round) return badId(res, 'round');
     const proposal = await actions.postClarification(req.db, { proposalId: req.params.id, round, userId: req.user.id, role: 'RPDU', body: req.body?.body });
-    res.status(201).json({ success: true, data: proposal });
+    res.status(201).json({ success: true, data: await proposalData(req, proposal) });
   } catch (error) { next(error); }
 });
 
