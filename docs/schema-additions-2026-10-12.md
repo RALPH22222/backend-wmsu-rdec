@@ -213,3 +213,34 @@ alter table public.official_letters add constraint official_letters_template_cod
 ```
 
 **Why.** Flow 7.1 asks each invited technical reviewer to accept or decline (the Letter for Reviewer, WMSU-RPDU-LET-003.00, binds them to the double-blind protocol): `accepted_at` records acceptance and gates evaluation (`canSubmitReview`); a decline deletes the seat (so the panel count, blind labels, round resolution and the certificate trigger keep counting live seats only) and leaves a `technical_review_declines` row so RPDU sees who declined and why and the same evaluator cannot be re-assigned to that proposal (`canAssignEvaluator`). Flow 7.3's Proposal Action Sheet is now built by RPDU in the portal from the three evaluations and generated as a Word file (`proposal_action_sheets`, one per round; `points` holds RPDU's edited consolidation keyed by the assessment point ids in `src/services/pipelineRules.js`). Flow 7.4-7.5's clarifications before the revision upload are `revision_clarifications`, readable by the proponent and RPDU only and open while the proposal is `REVISION_REQUESTED` on that round. Flow 5.1's notice that a conditionally approved proposal qualified for implementation is issued automatically as an `official_letters` row with the internal template code `EN_BANC_NOTICE` (the QMSO masterlist has no code for the "Conditional Approval Letter"; replace the constant in `src/services/letterTemplates.js` and this check when the manager supplies one). Applied on 2026-10-16.
+
+## 12. `users.is_rpdu_head` re-added (2026-10-26, `sql/rpdu_head.sql`; confirmed 2026-10-29)
+
+```sql
+alter table public.users add column if not exists is_rpdu_head boolean not null default false;
+alter table public.users add constraint users_rpdu_head_role_check check (not is_rpdu_head or role = 'RPDU'::public.user_role);
+revoke update (is_rpdu_head) on public.users from public, anon, authenticated;
+```
+
+**Why.** The manager's ruling as relayed on 2026-10-29: only the RPDU Head or an ADMIN may record the step 7.6 revision cross-check. This supersedes section 10. `requireRole.js` reads the flag into `req.isRpduHead`, `requireRpduHead` guards `PUT /pipeline/proposals/:id/revisions/:revisionId/check`, and `canCheckRevision` in the RPDU proposal payload drives the button. Step 7.1 (assignment) stays open to every RPDU user. Flag the Head with `update public.users set is_rpdu_head = true where email = '…';` (service role only; client updates are revoked).
+
+## 13. Manuscript anonymity gate (2026-10-29; applied live the same day)
+
+```sql
+-- Proponent attestation on each manuscript upload (the submission form and the revision form both require the checkbox).
+alter table public.detailed_proposals add column if not exists anonymity_attested_at timestamptz;
+alter table public.proposal_revisions add column if not exists anonymity_attested_at timestamptz;
+-- RPDU's check of the file itself (reversible); the constraint name must stay detailed_proposals_anonymity_checked_by_fkey (GRAPH_SELECT embeds it).
+alter table public.detailed_proposals add column if not exists anonymity_checked_by uuid references public.users(id);
+alter table public.detailed_proposals add column if not exists anonymity_checked_at timestamptz;
+alter table public.detailed_proposals add constraint detailed_proposals_anonymity_check_pair
+  check ((anonymity_checked_by is null) = (anonymity_checked_at is null));
+```
+
+**Why.** The double-blind review was enforced only on the metadata (`toBlindReview`): the manuscript PDF the evaluators download is the proponent's own upload, and the official detailed-proposal template carries the Project Leader and College in its header (process audit, 2026-10-27). Two records close that gap. (1) The proponent attests on every upload that the file names no one (`anonymity_attested_at` on the proposal for the original manuscript and on each `proposal_revisions` row; the backend answers 400 without the `anonymity_attested = 'true'` field). (2) RPDU confirms it on the file (`anonymity_checked_by` / `anonymity_checked_at`, `PUT /api/pipeline/proposals/:id/anonymity` with `{ checked }`, reversible like the step 7.6 cross-check) and `canAssignEvaluator` in `src/services/pipelineRules.js` refuses the third seat, the one that moves the proposal to `UNDER_REVIEW`, until it is set. The first two seats stay open so RPDU can line up the panel while the file is checked. Rows uploaded before this change keep null attestations; the RPDU card shows them as "No attestation on file". Until these statements run, every `/api/pipeline` read fails (the graph select names the new columns), so apply them before restarting the backend.
+
+## 14. `record_technical_certificate()` aligned with the REO gateway (2026-10-29; `sql/record_technical_certificate_round1.sql`)
+
+Replaces the trigger body a teammate created in the dashboard (never tracked in a repo). Two rules changed: a `proposal_revisions` row is now optional (a proposal approved in round 1 has none), but when one exists it must still carry both files and match the preview snapshot; and only seats with `status = 'APPROVED'` count toward the three, instead of APPROVED or REVISION_REQUESTED. Everything else (issuer role, head confirmation, coordinator signatory, passed screening, snapshot match on the seats, the `technical_clearances` insert) is unchanged.
+
+**Why.** `canForwardToReo()` requires three Approval recommendations in the final round plus the certificate; with the old trigger a round-1 approval could never be certified ("The latest revised proposal and revision history must match the preview"), so it could never be forwarded, and a certificate could be issued while a seat still said Revision Requested. Apply by running the file in the Supabase SQL editor.

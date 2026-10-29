@@ -51,6 +51,33 @@ const declinesHandler = ({ undo = { data: null, error: null } } = {}) => (call) 
 };
 const decline = { accept: false, reason: 'UNAVAILABLE', note: '' };
 
+test('checkAnonymity stamps the checker, undo clears both columns, and closed or unsubmitted proposals refuse (409)', async () => {
+  const previous = process.env.SUPABASE_URL;
+  process.env.SUPABASE_URL = 'https://x';
+  try {
+    const base = { id: 'p-1', status: 'PENDING_ASSIGNMENT', current_round: 1, proponent_id: 'prop-1', detailed_file_url: 'https://x/storage/v1/object/sign/proposals/m.pdf', reviews: [], revisions: [], history: [] };
+    const run = async (row, checked) => {
+      const db = fakeDb({ detailed_proposals: (call) => (has(call, 'update') ? { data: [{ id: 'p-1' }], error: null } : { data: row, error: null }) });
+      const result = await actions.checkAnonymity(db, { proposalId: 'p-1', actorId: 'rpdu-1', checked });
+      return { result, patch: callsOf(db, 'detailed_proposals', 'update')[0].ops.find(([op]) => op === 'update')[1] };
+    };
+    const marked = await run(base, true);
+    assert.equal(marked.patch.anonymity_checked_by, 'rpdu-1');
+    assert.ok(Number.isFinite(Date.parse(marked.patch.anonymity_checked_at)));
+    assert.equal(marked.result.id, 'p-1');
+    const undone = await run({ ...base, anonymity_checked_by: 'rpdu-1', anonymity_checked_at: '2026-10-29T00:00:00Z' }, false);
+    assert.deepEqual([undone.patch.anonymity_checked_by, undone.patch.anonymity_checked_at], [null, null]);
+    for (const row of [{ ...base, status: 'REJECTED' }, { ...base, status: 'FORWARDED_TO_REO' }, { ...base, detailed_file_url: 'pending-upload' }]) {
+      const db = fakeDb({ detailed_proposals: { data: row, error: null } });
+      await assert.rejects(actions.checkAnonymity(db, { proposalId: 'p-1', actorId: 'rpdu-1', checked: true }), { status: 409 });
+      assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0, 'nothing written');
+    }
+  } finally {
+    if (previous === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = previous;
+  }
+});
+
 test('decline: when settling the panel fails after the seat is deleted, the decline row is kept (I-1)', async () => {
   const db = fakeDb({
     detailed_proposals: { data: graph, error: null },

@@ -49,7 +49,10 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
 
   const proponent = Array.isArray(row.proponent) ? row.proponent[0] : row.proponent;
   const check = rules.canAssignEvaluator({
-    proposal: { status: row.status, proponentId: row.proponent_id, proponentDepartmentId: proponent?.department_id ?? null, manuscriptSubmitted: !rules.isPlaceholderUrl(row.detailed_file_url, process.env.SUPABASE_URL) },
+    proposal: {
+      status: row.status, proponentId: row.proponent_id, proponentDepartmentId: proponent?.department_id ?? null,
+      manuscriptSubmitted: !rules.isPlaceholderUrl(row.detailed_file_url, process.env.SUPABASE_URL), anonymityChecked: Boolean(row.anonymity_checked_at),
+    },
     reviews: (row.reviews || []).map((review) => ({ evaluatorId: review.evaluator_id })),
     candidate: { id: candidate.id, role: candidate.role, departmentId: candidate.department_id },
     declinedEvaluatorIds: many(row.declines).map((decline) => decline.evaluator_id),
@@ -253,8 +256,11 @@ const respondToInvitation = async (db, { reviewId, userId, body }) => {
 
 // ---- Proponent ------------------------------------------------------------
 
-const submitDetailedProposal = async (db, { conceptProposalId, userId, file }) => {
+const ATTESTATION_REQUIRED = 'Confirm that the manuscript contains no proponent names, college, or acknowledgements that identify the research team.';
+
+const submitDetailedProposal = async (db, { conceptProposalId, userId, file, anonymityAttested }) => {
   if (!file) throw fail(400, 'Attach the detailed proposal file.');
+  if (!rules.isAnonymityAttested(anonymityAttested)) throw fail(400, ATTESTATION_REQUIRED);
   const { data: concept, error } = await db.from('concept_proposals')
     .select('id, proponent_id, screening:preliminary_screenings(decision), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url, status)')
     .eq('id', conceptProposalId).maybeSingle();
@@ -297,7 +303,7 @@ const submitDetailedProposal = async (db, { conceptProposalId, userId, file }) =
   const status = rules.statusAfterAssignment(rules.STATUS.PENDING_ASSIGNMENT, count || 0);
   const url = await storeProposalFile(db, proposalId, 'manuscript', file);
   // Compare-and-set on the state we checked: a concurrent submit or Letter-Desk edit makes this match zero rows.
-  let update = db.from('detailed_proposals').update({ proponent_id: userId, detailed_file_url: url, submitted_at: now, updated_at: now, status, current_round: 1 })
+  let update = db.from('detailed_proposals').update({ proponent_id: userId, detailed_file_url: url, submitted_at: now, updated_at: now, status, current_round: 1, anonymity_attested_at: now })
     .eq('id', proposalId).eq('status', expectedStatus);
   update = expectedUrl == null ? update.is('detailed_file_url', null) : update.eq('detailed_file_url', expectedUrl);
   const { data: updated, error: updateError } = await update.select('id');
@@ -326,6 +332,7 @@ const updateAfterAihr = async (db, { proposalId, userId, file }) => {
 };
 
 const uploadRevision = async (db, { proposalId, userId, files, notes, historyDraft, historyReviewed }) => {
+const uploadRevision = async (db, { proposalId, userId, files, notes, historyDraft, historyReviewed, anonymityAttested }) => {
   const row = await mustLoad(db, proposalId);
   if (row.proponent_id !== userId) throw fail(404, 'Detailed proposal not found.');
   const revised = files?.revised_file?.[0];
@@ -333,6 +340,7 @@ const uploadRevision = async (db, { proposalId, userId, files, notes, historyDra
   const actionSheet = files?.action_sheet_file?.[0];
   if (!revised) throw fail(400, 'Attach the revised manuscript.');
   if (!actionSheet) throw fail(400, 'Attach the accomplished action sheet.');
+  if (!rules.isAnonymityAttested(anonymityAttested)) throw fail(400, ATTESTATION_REQUIRED);
   if (history && historyDraft !== undefined) throw fail(400, 'Choose either an uploaded revision history or the compiler draft.');
   if (!history && historyDraft === undefined) throw fail(400, 'Attach the revision history document or review a compiler draft.');
   if (historyDraft !== undefined && historyReviewed !== 'true') throw fail(400, 'Confirm that you reviewed the compiled revision history before submitting.');
@@ -353,7 +361,7 @@ const uploadRevision = async (db, { proposalId, userId, files, notes, historyDra
     storeProposalFile(db, row.id, `revision-action-sheet-${revisionNumber}`, actionSheet),
     storeProposalFile(db, row.id, `revision-history-${revisionNumber}`, history),
   ]);
-  const { data: inserted, error: insertError } = await db.from('proposal_revisions').insert({ detailed_proposal_id: row.id, revision_number: revisionNumber, revised_file_url: revisedUrl, action_sheet_file_url: actionSheetUrl, revision_history_file_url: historyUrl, proponent_notes: text || null, submitted_at: submittedAt }).select('id').single();
+  const { data: inserted, error: insertError } = await db.from('proposal_revisions').insert({ detailed_proposal_id: row.id, revision_number: revisionNumber, revised_file_url: revisedUrl, action_sheet_file_url: actionSheetUrl, revision_history_file_url: historyUrl, proponent_notes: text || null, submitted_at: submittedAt, anonymity_attested_at: submittedAt }).select('id').single();
   if (insertError) {
     if (insertError.code === '23505') throw fail(409, 'Another revision was just uploaded for this proposal. Refresh and try again.');
     throw fail(503, `Unable to save the revision: ${insertError.message}`);
@@ -381,6 +389,17 @@ const checkRevision = async (db, { proposalId, revisionId, actorId, checked, not
   if (text.length > 2000) throw fail(400, 'Note must be at most 2,000 characters.');
   const patch = checked ? { checked_by: actorId, checked_at: new Date().toISOString(), check_note: text || null } : { checked_by: null, checked_at: null, check_note: null };
   await write(db.from('proposal_revisions').update(patch).eq('id', revisionId).select('id'), 'the revision check');
+  return queries.toRpduProposal(await mustLoad(db, row.id));
+};
+
+/** RPDU confirms (or withdraws the confirmation) that the manuscript carries no identifying details; gates the third seat. */
+const checkAnonymity = async (db, { proposalId, actorId, checked }) => {
+  const row = await mustLoad(db, proposalId);
+  const gate = rules.canCheckAnonymity({ status: row.status, manuscriptSubmitted: !rules.isPlaceholderUrl(row.detailed_file_url, process.env.SUPABASE_URL) });
+  if (!gate.ok) throw fail(409, gate.reason);
+  const now = new Date().toISOString();
+  const patch = checked ? { anonymity_checked_by: actorId, anonymity_checked_at: now, updated_at: now } : { anonymity_checked_by: null, anonymity_checked_at: null, updated_at: now };
+  await write(db.from('detailed_proposals').update(patch).eq('id', row.id).select('id'), 'the anonymity check');
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
@@ -438,5 +457,5 @@ const postClarification = async (db, { proposalId, round, userId, role, body }) 
 module.exports = {
   updateAfterAihr,
   fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, reconcileRound, submitReview,
-  submitDetailedProposal, uploadRevision, checkRevision, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
+  submitDetailedProposal, uploadRevision, checkRevision, checkAnonymity, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
 };

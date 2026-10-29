@@ -6,4 +6,5 @@
 !/sql/proposal_funding_assignment_guard.sql
 !/sql/secure_pipeline_documents.sql
 !/sql/rpdu_steps_1_6.sql
+!/sql/record_technical_certificate_round1.sql
 .env

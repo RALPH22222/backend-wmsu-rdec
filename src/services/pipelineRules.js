@@ -1,6 +1,9 @@
 // Pure pipeline rules: no I/O, no Supabase. Mirrors wmsu-rdec/src/lib/proposalPipeline.ts vocabulary.
 const MAX_EVALUATORS_PER_PROPOSAL = 3;
 const INVITATION_TEMPLATE_CODE = 'WMSU-RPDU-LET-003.00';
+// Manuscript anonymity gate: the proponent attests that the file names no one, and RPDU confirms it before the panel is completed.
+const ANONYMITY_ATTESTATION_LABEL = 'This manuscript contains no proponent names, college, or acknowledgements that identify the research team.';
+const ANONYMITY_GATE_REASON = 'Record the manuscript anonymity check before assigning the third evaluator';
 
 const STATUS = Object.freeze({
   PENDING_ASSIGNMENT: 'PENDING_ASSIGNMENT',
@@ -73,6 +76,8 @@ const canAssignEvaluator = ({ proposal, reviews, candidate, declinedEvaluatorIds
   if (proposal.manuscriptSubmitted === false) return { ok: false, reason: 'The detailed proposal has not been submitted yet' };
   if (isClosed(proposal.status)) return { ok: false, reason: 'Assignment is closed' };
   if (reviews.length >= MAX_EVALUATORS_PER_PROPOSAL) return { ok: false, reason: 'Maximum of 3 evaluators already assigned' };
+  // The seat that completes the panel opens the review, so the manuscript must have passed RPDU's anonymity check first.
+  if (reviews.length >= MAX_EVALUATORS_PER_PROPOSAL - 1 && !proposal.anonymityChecked) return { ok: false, reason: ANONYMITY_GATE_REASON };
   if (candidate.role !== 'EVALUATOR') return { ok: false, reason: 'User is not an evaluator' };
   if (reviews.some((review) => review.evaluatorId === candidate.id)) return { ok: false, reason: 'Already assigned to this proposal' };
   if ((declinedEvaluatorIds || []).includes(candidate.id)) return { ok: false, reason: 'This evaluator declined the invitation for this proposal' };
@@ -158,6 +163,16 @@ const isRoundClosed = (status, round, currentRound) => round < currentRound || C
 const canCheckRevision = (status) =>
   status === STATUS.REJECTED || status === STATUS.FORWARDED_TO_REO
     ? { ok: false, reason: 'Revision checks are locked once the proposal is closed' } : { ok: true };
+
+/** RPDU's anonymity check of the manuscript (reversible): needs an uploaded manuscript and an open proposal. */
+const canCheckAnonymity = ({ status, manuscriptSubmitted }) => {
+  if (manuscriptSubmitted === false) return { ok: false, reason: 'The detailed proposal has not been submitted yet' };
+  if (status === STATUS.REJECTED || status === STATUS.FORWARDED_TO_REO) return { ok: false, reason: 'The anonymity check is locked once the proposal is closed' };
+  return { ok: true };
+};
+
+/** True when `attested` (a multipart form field) is the literal 'true' — the proponent ticked the anonymity attestation. */
+const isAnonymityAttested = (attested) => attested === 'true' || attested === true;
 
 const GATEWAY_LABELS = Object.freeze({
   status: 'Proposal approved by the technical review',
@@ -272,13 +287,13 @@ const isPlaceholderUrl = (url, supabaseUrl) => {
 const parseRound = (value) => (/^[1-9][0-9]{0,5}$/.test(String(value ?? '')) ? Number(value) : null);
 
 module.exports = {
-  MAX_EVALUATORS_PER_PROPOSAL, INVITATION_TEMPLATE_CODE, STATUS, ALLOWED_TRANSITIONS, RECOMMENDATIONS,
+  MAX_EVALUATORS_PER_PROPOSAL, INVITATION_TEMPLATE_CODE, ANONYMITY_ATTESTATION_LABEL, ANONYMITY_GATE_REASON, STATUS, ALLOWED_TRANSITIONS, RECOMMENDATIONS,
   REVIEW_STATUS_FOR_RECOMMENDATION, BLIND_LABELS, ASSESSMENT_GROUPS, ASSESSMENT_POINTS, PRESENCE_VALUES,
   MAX_PAGE_REF, MAX_COMMENT, MIN_JUSTIFICATION, MAX_JUSTIFICATION,
   isTerminal, canTransition, canAssignEvaluator, canUnassign, statusAfterAssignment, statusAfterUnassignment,
   resolveRoundOutcome, normaliseChecklist, validateSubmission, canSubmitReview, canUploadRevision,
   blindLabelFor, blindCodeFor, isRoundClosed, isPlaceholderUrl,
-  isClosed, canCheckRevision, canForwardToReo, GATEWAY_LABELS,
+  isClosed, canCheckRevision, canCheckAnonymity, isAnonymityAttested, canForwardToReo, GATEWAY_LABELS,
   DECLINE_REASONS, MAX_DECLINE_NOTE, MAX_CLARIFICATION, MAX_ACTION_SHEET_COMMENT, MAX_OTHER_COMMENTS,
   canRespondToInvitation, canBuildActionSheet, canPostClarification, buildActionSheetSeed,
   validateActionSheetInput, validateDeclineInput, validateClarificationBody, countAwaitingReply, parseRound,
