@@ -89,6 +89,7 @@ const validateDeliberationInput = ({ outcome, note, deliberatedOn }) => {
 };
 
 module.exports = {
+  isValidDate,
   VERDICTS, OUTCOMES, STAGES, QUALIFYING_SCORE, MAX_SCORE, MAX_REMARKS,
   stageFor, isClearedForDetailedSubmission, isClearedForTechnicalReview, canLogVerdict, canDeliberate, validateVerdictInput, validateDeliberationInput,
 };

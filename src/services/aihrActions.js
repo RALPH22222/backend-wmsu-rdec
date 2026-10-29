@@ -1,9 +1,10 @@
 const rules = require('./aihrRules');
 const queries = require('./aihrQueries');
-const { storeConceptFile } = require('./pipelineStorage');
+const { dispatchAihrPassNotice } = require('./aihrPassNotice');
+const { storeConceptFile, removeStoredFiles } = require('./pipelineStorage');
 const { dispatchEnBancNotice, retractEnBancNotice } = require('./enBancNotice');
 
-const RECALL_WARNING = 'The earlier approval email cannot be recalled; the portal copy was removed.';
+const RECALL_WARNING = 'The earlier approval email cannot be recalled; the portal copy was withdrawn and retained in staff history.';
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
 const dateOrNull = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
@@ -29,8 +30,23 @@ const logVerdict = async (db, { conceptId, actorId, body, file }) => {
     remarks: typeof body?.remarks === 'string' ? body.remarks.trim() : '', scoresheet_file_url: scoresheetUrl, logged_by: actorId, updated_at: now,
     ...(existing ? {} : { logged_at: now }),
   }, { onConflict: 'concept_proposal_id' });
-  if (error) throw fail(error.code === '23505' ? 409 : 503, `Unable to save the AIHR verdict: ${error.message}`);
-  return { concept: queries.toAihrConcept(await mustLoad(db, row.id)), warning: input.warning };
+  if (error) {
+    if (file) await removeStoredFiles(db, [scoresheetUrl]);
+    throw fail(['23505', '23514', '40P01'].includes(error.code) ? 409 : 503, `Unable to save the AIHR verdict: ${error.message}`);
+  }
+  let warning = input.warning;
+  if (body.verdict === 'PASS') {
+    try {
+      const fresh = await mustLoad(db, row.id);
+      const latest = one(fresh.aihr);
+      if (latest?.verdict === 'PASS') {
+        const delivery = await dispatchAihrPassNotice(db, { concept: { id: row.id, title: row.title, proponent_id: one(row.proponent)?.id }, result: latest, actorId });
+        warning = [warning, delivery.warning].filter(Boolean).join(' ') || null;
+      }
+    } catch (failure) { warning = `The outcome was saved, but its notice could not be issued: ${failure.message} Save the same outcome again to retry.`; }
+  }
+  if (existing?.verdict === 'PASS' && (body.verdict !== existing.verdict || (body.remarks || '').trim() !== existing.remarks || dateOrNull(body.presentedOn) !== existing.presented_on)) warning = [warning, 'The earlier portal notice was superseded. A previously sent email cannot be recalled.'].filter(Boolean).join(' ');
+  return { concept: queries.toAihrConcept(await mustLoad(db, row.id)), warning };
 };
 
 const recordDecision = async (db, { conceptId, actorId, body }) => {

@@ -1,7 +1,7 @@
 const rules = require('./pipelineRules');
 const aihrRules = require('./aihrRules');
 const queries = require('./pipelineQueries');
-const { storeReviewFile, storeProposalFile } = require('./pipelineStorage');
+const { storeReviewFile, storeProposalFile, removeStoredFiles } = require('./pipelineStorage');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -59,7 +59,7 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
   const { data: inserted, error: insertError } = await db.from('technical_reviews').insert({ detailed_proposal_id: row.id, evaluator_id: candidate.id, assigned_by: actorId, status: 'PENDING' }).select('id').single();
   if (insertError) {
     if (insertError.code === '23505') throw fail(409, 'Already assigned to this proposal');
-    if (insertError.code === '23514') throw fail(409, 'The proposal funding classification changed. Refresh before assigning evaluators.');
+    if (['23514', '40P01'].includes(insertError.code)) throw fail(409, insertError.message);
     throw fail(503, `Unable to save the assignment: ${insertError.message}`);
   }
 
@@ -301,10 +301,28 @@ const submitDetailedProposal = async (db, { conceptProposalId, userId, file }) =
     .eq('id', proposalId).eq('status', expectedStatus);
   update = expectedUrl == null ? update.is('detailed_file_url', null) : update.eq('detailed_file_url', expectedUrl);
   const { data: updated, error: updateError } = await update.select('id');
-  if (updateError) throw fail(503, `Unable to save the detailed proposal: ${updateError.message}`);
-  if (!updated || updated.length === 0) throw fail(409, 'The proposal changed while you were uploading. Refresh and try again.');
+  if (updateError || !updated?.length) {
+    await removeStoredFiles(db, [url]);
+    throw fail(updateError && !['23514', '40P01'].includes(updateError.code) ? 503 : 409, updateError?.message || 'The proposal changed while you were uploading. Refresh and try again.');
+  }
   await appendHistory(db, { proposalId, status, round: 1, note: cleared ? 'Detailed proposal submitted after clearance' : 'Detailed proposal received for AIHR', by: userId });
   return queries.toProponentProposal(await mustLoad(db, proposalId));
+};
+
+const updateAfterAihr = async (db, { proposalId, userId, file }) => {
+  const row = await mustLoad(db, proposalId);
+  if (row.proponent_id !== userId) throw fail(404, 'Proposal not found.');
+  if (!queries.canUpdateAfterAihr(row)) throw fail(409, 'An updated manuscript requires AIHR clearance and no technical-review activity.');
+  if (!file) throw fail(400, 'Attach the updated manuscript.');
+  const url = await storeProposalFile(db, row.id, 'post-aihr', file);
+  const now = new Date().toISOString();
+  const { data, error } = await db.from('detailed_proposals').update({ detailed_file_url: url, submitted_at: now, updated_at: now })
+    .eq('id', row.id).eq('detailed_file_url', row.detailed_file_url).select('id');
+  if (error || !data?.length) {
+    await removeStoredFiles(db, [url]);
+    throw fail(error && !['23514', '40P01'].includes(error.code) ? 503 : 409, error?.message || 'The manuscript changed. Refresh before retrying.');
+  }
+  return queries.toProponentProposal(await mustLoad(db, row.id));
 };
 
 const uploadRevision = async (db, { proposalId, userId, files, notes, historyDraft, historyReviewed }) => {
@@ -418,6 +436,7 @@ const postClarification = async (db, { proposalId, round, userId, role, body }) 
 };
 
 module.exports = {
+  updateAfterAihr,
   fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, reconcileRound, submitReview,
   submitDetailedProposal, uploadRevision, checkRevision, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
 };

@@ -24,7 +24,7 @@ const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
   const ext = path.extname(file.originalname).toLowerCase();
-  if (['endorsement_file', 'endorsementFile'].includes(file.fieldname)) {
+  if (['endorsement_file', 'endorsementFile', 'college_memo_file', 'collegeMemoFile'].includes(file.fieldname)) {
     if (ext !== '.pdf' || file.mimetype !== 'application/pdf') {
       return cb(Object.assign(new Error('The Dean Endorsement Form must be uploaded as a PDF file.'), { code: 'INVALID_FILE_TYPE' }), false);
     }
@@ -33,7 +33,7 @@ const fileFilter = (req, file, cb) => {
   const isAllowedExt = ALLOWED_EXTENSIONS.includes(ext);
   const isAllowedMime = ALLOWED_MIME_TYPES.includes(file.mimetype);
 
-  if (isAllowedExt || isAllowedMime) {
+  if (isAllowedExt && isAllowedMime) {
     cb(null, true);
   } else {
     const error = new Error(
@@ -48,7 +48,7 @@ const upload = multer({
   storage,
   limits: {
     fileSize: MAX_FILE_SIZE,
-    files: 2, // 1 concept paper + 1 endorsement form
+    files: 3, // Concept, college memo, endorsement form
   },
   fileFilter,
 });
@@ -63,6 +63,8 @@ const uploadConceptProposalFiles = (req, res, next) => {
     // Also accept camelCase field names if frontend sends them
     { name: 'conceptPaperFile', maxCount: 1 },
     { name: 'endorsementFile', maxCount: 1 },
+    { name: 'college_memo_file', maxCount: 1 },
+    { name: 'collegeMemoFile', maxCount: 1 },
   ]);
 
   cpUpload(req, res, (err) => {

@@ -4,14 +4,23 @@ const assert = require('node:assert/strict');
 const configPath = require.resolve('../src/config/supabase');
 const supabase = { admin: null };
 require.cache[configPath] = { id: configPath, filename: configPath, loaded: true, exports: supabase };
+process.env.SUPABASE_URL = 'https://example.supabase.co';
+const pdf = { originalname: 'document.pdf', mimetype: 'application/pdf', buffer: Buffer.from('%PDF-test'), size: 9 };
 const { submitConceptProposal } = require('../src/controllers/proponent/conceptProposalController');
 
 const runSubmission = async (overrides = {}, closeBeforeInsert = false) => {
   const writes = [];
+  const uploads = [];
+  const removed = [];
   let reads = 0;
   const call = { id: 'open-call', status: 'OPEN', start_date: '2020-01-01', end_date: '2099-12-31' };
   supabase.admin = {
     rpc: async () => ({ data: false }),
+    storage: { from: () => ({
+      upload: async (path) => { uploads.push(path); return { data: { path } }; },
+      createSignedUrl: async (path) => ({ data: { signedUrl: `${process.env.SUPABASE_URL}/storage/v1/object/sign/proposals/${path}?token=test` } }),
+      remove: async (paths) => { removed.push(...paths); return { error: null }; },
+    }) },
     from(table) {
       assert.equal(table, 'concept_proposals');
       return { insert(payload) {
@@ -38,12 +47,12 @@ const runSubmission = async (overrides = {}, closeBeforeInsert = false) => {
     portalAccess: { role: 'PROPONENT', submissionCallId: 'open-call' },
     scopedSupabase,
     body: { title: 'Research proposal', research_agenda: 'HEALTH', concept_paper_file_url: '/concept.pdf', proponent_id: 'forged-owner', status: 'APPROVED' },
-    files: { endorsement_file: [{ originalname: 'endorsement.pdf', mimetype: 'application/pdf', buffer: Buffer.from('%PDF-test'), size: 9 }] },
+    files: { concept_paper_file: [pdf], college_memo_file: [pdf], endorsement_file: [pdf] },
     ...overrides,
   };
   const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
   await submitConceptProposal(req, res);
-  return { res, writes };
+  return { res, writes, uploads, removed };
 };
 
 test('validated submission uses backend insert and binds ownership to the authenticated user', async () => {
@@ -70,4 +79,21 @@ test('wrong call and a window closing before insert still reject submission', as
   const closedCall = await runSubmission({}, true);
   assert.equal(closedCall.res.statusCode, 400);
   assert.equal(closedCall.writes.length, 0);
+  assert.equal(closedCall.uploads.length, 3);
+  assert.deepEqual(closedCall.removed, closedCall.uploads);
+});
+
+test('missing, duplicate, oversized and non-PDF endorsements upload nothing', async () => {
+  const valid = { concept_paper_file: [pdf], college_memo_file: [pdf], endorsement_file: [pdf] };
+  for (const files of [
+    { ...valid, college_memo_file: [] }, { ...valid, endorsement_file: [] },
+    { ...valid, endorsementFile: [pdf] },
+    { ...valid, college_memo_file: [{ ...pdf, buffer: Buffer.from('not pdf') }] },
+    { ...valid, college_memo_file: [{ ...pdf, size: 15728641 }] },
+  ]) {
+    const result = await runSubmission({ files });
+    assert.equal(result.res.statusCode, 400);
+    assert.equal(result.uploads.length, 0);
+    assert.equal(result.writes.length, 0);
+  }
 });

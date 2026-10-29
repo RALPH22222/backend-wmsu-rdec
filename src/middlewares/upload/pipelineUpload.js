@@ -49,6 +49,7 @@ const fieldsMiddleware = (fields, allowImages = false) => {
 
 const uploadDetailedProposal = fieldsMiddleware([{ name: 'detailed_file', maxCount: 1 }], true);
 const uploadExternalFundingRequest = fieldsMiddleware([
+  { name: 'manuscript_file', maxCount: 1 },
   { name: 'request_form_file', maxCount: 1 },
   { name: 'approval_letter_file', maxCount: 1 },
 ]);

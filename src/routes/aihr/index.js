@@ -4,6 +4,7 @@ const { requireRole } = require('../../middlewares/auth/requireRole');
 const { uploadAihrScoresheet } = require('../../middlewares/upload/pipelineUpload');
 const queries = require('../../services/aihrQueries');
 const actions = require('../../services/aihrActions');
+const attendance = require('../../services/aihrAttendance');
 const { refreshDocumentUrls } = require('../../services/pipelineStorage');
 
 const router = express.Router();
@@ -12,6 +13,31 @@ const badId = (res) => res.status(400).json({ success: false, message: 'Invalid 
 const sendError = (res, error, next) => (error.errors ? res.status(error.status).json({ success: false, message: error.message, errors: error.errors }) : next(error));
 
 router.use(requireAuth, requireRole('RPDU', 'ADMIN'));
+
+router.post('/concepts/:id/notice', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res);
+    const row = await queries.loadAihrConcept(req.db, req.params.id);
+    const result = Array.isArray(row?.aihr) ? row.aihr[0] : row?.aihr;
+    const person = Array.isArray(row?.proponent) ? row.proponent[0] : row?.proponent;
+    if (!row || result?.verdict !== 'PASS') return res.status(409).json({ success: false, message: 'A current AIHR PASS is required.' });
+    const delivery = await require('../../services/aihrPassNotice').dispatchAihrPassNotice(req.db, { concept: { id: row.id, title: row.title, proponent_id: person?.id }, result, actorId: req.user.id });
+    res.json({ success: true, data: delivery });
+  } catch (error) { next(error); }
+});
+
+router.get('/concepts/:id/attendance', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res);
+    res.json({ success: true, data: await attendance.readAttendance(req.db, req.params.id) });
+  } catch (error) { next(error); }
+});
+router.put('/concepts/:id/attendance', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res);
+    res.json({ success: true, data: await attendance.saveAttendance(req.db, req.params.id, req.user.id, req.body) });
+  } catch (error) { next(error); }
+});
 
 router.get('/concepts', async (req, res, next) => {
   try { res.json({ success: true, data: await refreshDocumentUrls(req.db, (await queries.listAihrConcepts(req.db)).map(queries.toAihrConcept)) }); } catch (error) { next(error); }

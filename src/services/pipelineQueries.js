@@ -13,8 +13,10 @@ const departmentOf = (person) => one(person?.departments)?.name || person?.colle
 const EN_BANC_NOTICE_CODE = CODES.enBanc || 'EN_BANC_NOTICE';
 
 const GRAPH_SELECT = `
-  id, concept_proposal_id, proponent_id, detailed_file_url, submitted_at, updated_at, status, current_round, funding_classification,
-  concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, screening:preliminary_screenings(decision), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), letters:official_letters(id, template_code, reviewIds:template_variables->reviewIds)),
+  id, concept_proposal_id, external_funding_request_id, technical_started_at, proponent_id, detailed_file_url, submitted_at, updated_at, status, current_round, funding_classification,
+  external:external_funding_requests!detailed_proposals_external_funding_request_id_fkey(id,title,cleared_at,letters:official_letters(id,template_code,reviewIds:template_variables->reviewIds)),
+  versions:proposal_manuscript_versions(id,version_number,stage,file_url,submitted_at,submitted_by),
+  concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, screening:preliminary_screenings(decision), aihr:aihr_results(verdict,presented_on,remarks,scoresheet_file_url,logged_at), en_banc:en_banc_decisions(outcome), letters:official_letters(id, template_code, reviewIds:template_variables->reviewIds)),
   proponent:users!detailed_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
   reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, accepted_at, created_at, updated_at,
     evaluator:users!technical_reviews_evaluator_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
@@ -68,11 +70,11 @@ const listEvaluators = async (db) => {
 const listMyReviewIds = async (db, userId) =>
   (await run(db.from('technical_reviews').select('id, detailed_proposal_id').eq('evaluator_id', userId), 'your reviews')) || [];
 
-const MY_CONCEPTS_SELECT = 'id, title, screening:preliminary_screenings!inner(decision, reviewed_at), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url), letters:official_letters(id, template_code, recipient_id)';
+const MY_CONCEPTS_SELECT = 'id, title, screening:preliminary_screenings!inner(decision, reviewed_at), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url), letters:official_letters(id, template_code, recipient_id, superseded_at)';
 
 /** The en banc notice letter addressed to the proponent (any recipient when `proponentId` is not given), or null. */
 const noticeLetterIdFor = (concept, proponentId) => many(concept.letters)
-  .find((letter) => letter.template_code === EN_BANC_NOTICE_CODE && (!proponentId || letter.recipient_id === proponentId))?.id || null;
+  .find((letter) => letter.template_code === EN_BANC_NOTICE_CODE && !letter.superseded_at && (!proponentId || letter.recipient_id === proponentId))?.id || null;
 
 /** Splits PASS-screened concepts into those that may submit a detailed proposal now and those still waiting on the AIHR / en banc. */
 const splitConcepts = (concepts, proponentId = null) => {
@@ -116,9 +118,9 @@ const revisionsOf = (row, withName = false) => many(row.revisions).slice().sort(
   revisionHistoryFileUrl: r.revision_history_file_url, notes: r.proponent_notes || '', submittedAt: r.submitted_at, check: checkOf(r, withName),
 }));
 
-const invitationIssuedFor = (row, reviewId) => many(one(row.concept)?.letters).some((letter) => letter.template_code === rules.INVITATION_TEMPLATE_CODE && Array.isArray(letter.reviewIds) && letter.reviewIds.includes(reviewId));
+const invitationIssuedFor = (row, reviewId) => many((one(row.concept) || one(row.external))?.letters).some((letter) => letter.template_code === rules.INVITATION_TEMPLATE_CODE && Array.isArray(letter.reviewIds) && letter.reviewIds.includes(reviewId));
 
-const invitationLetterIdFor = (row, reviewId) => many(one(row.concept)?.letters)
+const invitationLetterIdFor = (row, reviewId) => many((one(row.concept) || one(row.external))?.letters)
   .find((letter) => letter.template_code === rules.INVITATION_TEMPLATE_CODE && Array.isArray(letter.reviewIds) && letter.reviewIds.includes(reviewId))?.id || null;
 
 // Declines and the editor of an action sheet are RPDU-only; the proponent gets the generated file; evaluators get neither.
@@ -143,6 +145,7 @@ const historyOf = (row) => many(row.history).slice().sort((a, b) => Date.parse(a
 const manuscriptUrlOf = (row) => (rules.isPlaceholderUrl(row.detailed_file_url, process.env.SUPABASE_URL) ? null : row.detailed_file_url);
 
 const technicalReviewReady = (row) => {
+  if (row.external_funding_request_id) return Boolean(one(row.external)?.cleared_at);
   const concept = one(row.concept);
   return aihrRules.isClearedForTechnicalReview({ screeningDecision: one(concept?.screening)?.decision, verdict: one(concept?.aihr)?.verdict, outcome: one(concept?.en_banc)?.outcome });
 };
@@ -155,7 +158,7 @@ const base = (row) => ({
     outcome: one(one(row.concept)?.en_banc)?.outcome,
     detailedSubmitted: Boolean(manuscriptUrlOf(row)),
   }) : null,
-  id: row.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || 'Untitled proposal',
+  id: row.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || one(row.external)?.title || 'Untitled proposal',
   status: row.status, currentRound: row.current_round, submittedAt: row.submitted_at, manuscriptUrl: manuscriptUrlOf(row),
 });
 
@@ -181,6 +184,8 @@ const toRpduProposal = (row) => {
     ...base(row),
     fundingClassification: row.funding_classification || null,
     canSetFundingClassification: canSetFundingClassification(row),
+    externalFundingRequestId: row.external_funding_request_id || null,
+    manuscriptVersions: manuscriptVersions(row),
     conceptProposalId: row.concept_proposal_id, updatedAt: row.updated_at,
     proponent: { id: row.proponent_id, name: fullName(one(row.proponent)) || 'Unknown proponent', department: departmentOf(one(row.proponent)) },
     panel,
@@ -204,7 +209,7 @@ const toBlindReview = (row, reviewId) => {
   const submissions = submissionsOf(review);
   const hasSubmissionThisRound = submissions.some((s) => s.round === row.current_round);
   return {
-    id: review.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || 'Untitled proposal', blindLabel: review.blindLabel,
+    id: review.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || one(row.external)?.title || 'Untitled proposal', blindLabel: review.blindLabel,
     fundingClassification: row.funding_classification || null,
     assessmentTemplateLabel: assessmentFormFor(row.funding_classification)?.label || null,
     proposalStatus: row.status, currentRound: row.current_round,
@@ -227,12 +232,19 @@ const actorRoleFor = (entry, proponentId) => {
   return 'System';
 };
 
+const manuscriptVersions = (row) => many(row.versions).sort((a, b) => a.version_number - b.version_number).map((v) => ({ id: v.id, version: v.version_number, stage: v.stage, fileUrl: v.file_url, submittedAt: v.submitted_at, current: v.file_url === row.detailed_file_url }));
+const canUpdateAfterAihr = (row) => Boolean(row.concept_proposal_id && technicalReviewReady(row) && manuscriptUrlOf(row) && !row.technical_started_at && row.status === 'PENDING_ASSIGNMENT' && row.current_round === 1 && !many(row.reviews).length && !many(row.revisions).length && !many(row.history).some((h) => h.status !== 'PENDING_ASSIGNMENT'));
+
 const toProponentProposal = (row) => {
   const reviews = sortedReviews(row);
   const rounds = [...new Set(reviews.flatMap((review) => many(review.submissions).map((s) => s.round)))].sort((a, b) => a - b)
     .filter((round) => rules.isRoundClosed(row.status, round, row.current_round));
   return {
     ...base(row),
+    manuscriptVersions: manuscriptVersions(row),
+    canUpdateAfterAihr: canUpdateAfterAihr(row),
+    aihrResult: one(one(row.concept)?.aihr) ? { verdict: one(one(row.concept)?.aihr).verdict, presentedOn: one(one(row.concept)?.aihr).presented_on, remarks: one(one(row.concept)?.aihr).remarks, scoresheetFileUrl: one(one(row.concept)?.aihr).scoresheet_file_url, loggedAt: one(one(row.concept)?.aihr).logged_at } : null,
+    aihrOutcome: one(one(row.concept)?.aihr)?.verdict || null,
     canUploadRevision: rules.canUploadRevision(row.status).ok,
     revisions: revisionsOf(row),
     feedback: rounds.map((round) => ({
@@ -250,6 +262,7 @@ const toProponentProposal = (row) => {
 };
 
 module.exports = {
+  canUpdateAfterAihr,
   GRAPH_SELECT, fullName, technicalReviewReady, loadProposalGraph, listProposalGraphs, listEvaluators, listMyReviewIds, splitConcepts, listMyConcepts,
   sortedReviews, invitationIssuedFor, invitationLetterIdFor, toRpduProposal, toBlindReview, toProponentProposal,
 };

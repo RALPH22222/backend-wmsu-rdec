@@ -7,6 +7,7 @@ const CODES = Object.freeze({
   contract: 'WMSU-RPDU-CA-001.01',
   contractAlt: 'WMSU-RPDU-PSC-001.00',
   enBanc: 'EN_BANC_NOTICE',
+  aihrPass: 'AIHR_PASS_NOTICE',
 });
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -29,6 +30,7 @@ const renderOfficialLetter = ({
   letterDate,
   signatories = {},
   signatures = {},
+  omitUnrecordedSignatories = false,
   screeningDecision,
   screeningReason,
 }) => {
@@ -77,9 +79,9 @@ const renderOfficialLetter = ({
     `}
     <div class="signature">
       <p>Respectfully yours,</p>
-      ${signatureBlock(coordinator, 'Coordinator, RPDU', signatures.coordinator)}
-      <p class="note">${isScreening ? 'Noted:' : 'Noted by:'}</p>
-      ${signatureBlock(director, 'Director, RDEC', signatures.director)}
+      ${omitUnrecordedSignatories && !signatories.coordinator ? '<p>Research Project Development Unit</p>' : signatureBlock(coordinator, 'Coordinator, RPDU', signatures.coordinator)}
+      ${omitUnrecordedSignatories && !signatories.director ? '' : `<p class="note">${isScreening ? 'Noted:' : 'Noted by:'}</p>`}
+      ${omitUnrecordedSignatories && !signatories.director ? '' : signatureBlock(director, 'Director, RDEC', signatures.director)}
       ${isScreening ? signatureBlock(vicePresident, 'Vice President, RESEL', signatures.vicePresident) : ''}
     </div>`;
 
@@ -102,6 +104,7 @@ const renderLetter = (params) => {
     return renderClearanceContract(params);
   }
 
+  if (templateCode === CODES.aihrPass) return require('./aihrPassNotice').renderAihrPassNotice(params);
   if (templateCode === CODES.enBanc) return require('./enBancNoticeTemplate').renderEnBancNotice(params);
 
   return renderOfficialLetter(params);

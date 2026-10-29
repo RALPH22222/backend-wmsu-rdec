@@ -11,7 +11,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 
 const query = async (builder) => {
   const { data, error } = await builder;
-  if (error) throw error;
+  if (error) throw Object.assign(new Error(error.message), { status: error.code === '23514' || error.code === '40P01' ? 409 : 503 });
   return data || [];
 };
 

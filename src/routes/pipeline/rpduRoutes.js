@@ -15,13 +15,14 @@ const badId = (res, what = 'ID') => res.status(400).json({ success: false, messa
 const proposalData = async (req, proposal) => ({
   ...await refreshDocumentUrls(req.db, proposal),
   canCheckRevision: req.role === 'ADMIN' || req.isRpduHead === true,
+  canManageReviewers: req.role === 'ADMIN' || req.isRpduHead === true,
 });
 
 const externalFundingStaffOnly = [requireAuthWithoutCallWindow, requireRole('RPDU', 'ADMIN')];
 
 router.get('/external-funding-requests/received', ...externalFundingStaffOnly, async (req, res, next) => {
   try {
-    res.json({ success: true, data: await listReceivedExternalFundingRequests(req.db) });
+    res.json({ success: true, data: (await listReceivedExternalFundingRequests(req.db)).map((row) => ({ ...row, canClear: req.role === 'ADMIN' || req.isRpduHead === true })) });
   } catch (error) { next(error); }
 });
 
@@ -29,6 +30,15 @@ router.get('/external-funding-requests/:id/documents/:kind', ...externalFundingS
   try {
     const url = await getExternalFundingDocumentUrl(req.db, req.params.id, req.params.kind);
     res.json({ success: true, data: { url } });
+  } catch (error) { next(error); }
+});
+
+router.post('/external-funding-requests/:id/clear', ...externalFundingStaffOnly, requireRpduHead, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res);
+    const { data, error } = await req.db.rpc('rpdu_clear_external', { request_id: req.params.id, actor_id: req.user.id, note: typeof req.body?.note === 'string' ? req.body.note.trim() : '' });
+    if (error) throw Object.assign(new Error(error.message), { status: error.code === '42501' ? 403 : ['23514', '40P01'].includes(error.code) ? 409 : 503 });
+    res.json({ success: true, data: { proposalId: data } });
   } catch (error) { next(error); }
 });
 
@@ -69,7 +79,15 @@ router.put('/evaluators/:id/profile', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-router.post('/proposals/:id/reviews', async (req, res, next) => {
+router.post('/proposals/:id/reviews/:reviewId/invitation', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id) || !uuid.test(req.params.reviewId)) return badId(res);
+    const data = await require('../../services/externalReviewInvitation').issueExternalInvitation(req.db, { proposalId: req.params.id, reviewId: req.params.reviewId, actorId: req.user.id });
+    res.status(201).json({ success: true, data });
+  } catch (error) { next(error); }
+});
+
+router.post('/proposals/:id/reviews', requireRpduHead, async (req, res, next) => {
   try {
     const evaluatorId = req.body?.evaluatorId;
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
@@ -79,7 +97,7 @@ router.post('/proposals/:id/reviews', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-router.delete('/reviews/:reviewId', async (req, res, next) => {
+router.delete('/reviews/:reviewId', requireRpduHead, async (req, res, next) => {
   try {
     if (!uuid.test(req.params.reviewId)) return badId(res, 'assignment ID');
     const proposal = await actions.unassignEvaluator(req.db, { reviewId: req.params.reviewId, actorId: req.user.id });

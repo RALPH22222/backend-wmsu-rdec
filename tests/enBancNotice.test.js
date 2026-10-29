@@ -14,11 +14,12 @@ test('renderEnBancNotice renders the qualified-for-implementation notice with es
   const html = renderEnBancNotice(params);
   assert.match(html, /Ana Cruz/);
   assert.match(html, /A &lt;b&gt;/);
-  assert.match(html, /qualified for implementation/);
+  assert.match(html, /qualified to proceed to technical review/);
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /October 10, 2026/);
-  assert.match(html, /Coordinator, RPDU/);
+  assert.match(html, /Research Project Development Unit/);
+  assert.doesNotMatch(html, /John Alvarez|Roberto M. Bernardo|Joel G. Fernando/);
   assert.match(html, /Deliberation note/);
 });
 
@@ -88,7 +89,7 @@ test('dispatchEnBancNotice issues a portal-only notice when email is not configu
   assert.equal(payload.letter_date, '2026-10-10');
   assert.equal(payload.template_variables.dispatch.emailStatus, 'not_sent');
   assert.equal(payload.template_variables.outcome, 'APPROVED_FOR_IMPLEMENTATION');
-  assert.match(payload.rendered_html, /qualified for implementation/);
+  assert.match(payload.rendered_html, /qualified to proceed to technical review/);
   assert.equal(sent, false);
   assert.equal(result.letterId, 'letter-1');
   assert.equal(result.emailStatus, 'not_sent');
@@ -104,7 +105,7 @@ test('dispatchEnBancNotice emails the notice once and records it as sent', async
   assert.equal(result.emailStatus, 'sent');
   assert.equal(result.warning, null);
   assert.deepEqual(mail.recipient, { name: 'Ana Cruz', email: 'ana@wmsu.edu.ph' });
-  assert.match(mail.subject, /Approved for implementation \| Smart Flood Monitoring/);
+  assert.match(mail.subject, /Qualified for technical review \| Smart Flood Monitoring/);
   assert.match(mail.text, /\/proponent\/letters\/letter-1\/preview/);
   assert.match(mail.html, /\/proponent\/letters\/letter-1\/preview/);
   assert.ok(mail.idempotencyKey);
@@ -152,18 +153,18 @@ test('dispatchEnBancNotice warns instead of throwing when the proponent cannot b
   assert.equal(opOf(db, 'official_letters', 'insert').length, 0);
 });
 
-test('retractEnBancNotice deletes by concept and template code and reports a sent email', async () => {
-  const db = fakeDb({ official_letters: (call) => (call.ops.some(([op]) => op === 'delete') ? { data: null, error: null } : { data: [{ id: 'letter-1', template_variables: { dispatch: { emailStatus: 'sent' } } }], error: null }) });
+test('retractEnBancNotice preserves history by concept and template code and reports a sent email', async () => {
+  const db = fakeDb({ official_letters: (call) => (call.ops.some(([op]) => op === 'update') ? { data: null, error: null } : { data: [{ id: 'letter-1', template_variables: { dispatch: { emailStatus: 'sent' } } }], error: null }) });
   const result = await retractEnBancNotice(db, 'concept-1');
   assert.deepEqual(result, { removed: true, emailWasSent: true });
-  const del = db.calls.find((c) => c.ops.some(([op]) => op === 'delete'));
+  const del = db.calls.find((c) => c.ops.some(([op]) => op === 'update'));
   assert.deepEqual(del.ops.filter(([op]) => op === 'eq'), [['eq', 'concept_proposal_id', 'concept-1'], ['eq', 'template_code', 'EN_BANC_NOTICE']]);
 });
 
 test('retractEnBancNotice is a no-op when no notice exists', async () => {
   const db = fakeDb({ official_letters: { data: [], error: null } });
   assert.deepEqual(await retractEnBancNotice(db, 'concept-1'), { removed: false, emailWasSent: false });
-  assert.equal(db.calls.some((c) => c.ops.some(([op]) => op === 'delete')), false);
+  assert.equal(db.calls.some((c) => c.ops.some(([op]) => op === 'update')), false);
 });
 
 test('dispatchEnBancNotice refreshes issued_at when it replaces an existing notice, and selects only the id', async () => {
@@ -192,7 +193,7 @@ const conceptRow = () => ({
 
 const withdrawDb = ({ retractDelete = { data: null, error: null } } = {}) => fakeDb({
   concept_proposals: { data: conceptRow(), error: null },
-  official_letters: (call) => (call.ops.some(([op]) => op === 'delete') ? retractDelete : { data: [{ id: 'letter-1', template_variables: { dispatch: { emailStatus: 'not_sent' } } }], error: null }),
+  official_letters: (call) => (call.ops.some(([op]) => op === 'update') ? retractDelete : { data: [{ id: 'letter-1', template_variables: { dispatch: { emailStatus: 'not_sent' } } }], error: null }),
   en_banc_decisions: { data: null, error: null },
 });
 const indexOf = (db, table, op) => db.calls.findIndex((c) => c.table === table && c.ops.some(([name]) => name === op));
@@ -201,7 +202,7 @@ test('withdrawDecision retracts the notice before deleting the decision', async 
   process.env.SUPABASE_URL = 'https://example.supabase.co';
   const db = withdrawDb();
   await withdrawDecision(db, { conceptId: 'concept-1' });
-  const retract = indexOf(db, 'official_letters', 'delete');
+  const retract = indexOf(db, 'official_letters', 'update');
   const remove = indexOf(db, 'en_banc_decisions', 'delete');
   assert.ok(retract >= 0 && remove >= 0);
   assert.ok(retract < remove, 'notice retracted first');

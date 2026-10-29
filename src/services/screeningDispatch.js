@@ -5,7 +5,7 @@ const { emailConfigured, sendScreeningEmail } = require('./screeningMail');
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const newDispatch = (hold = false) => ({ version: randomUUID(), portalSentAt: null, emailStatus: 'not_sent', approvalRequired: hold });
 // Existing letters were published when issued. Keep those recipient records accessible.
-const portalVisible = (letter) => letter.template_code !== CODES.screening || !letter.template_variables?.dispatch || Boolean(letter.template_variables.dispatch.portalSentAt);
+const portalVisible = (letter) => !letter.superseded_at && (letter.template_code !== CODES.screening || !letter.template_variables?.dispatch || Boolean(letter.template_variables.dispatch.portalSentAt));
 const read = async (query) => { const { data, error } = await query; if (error) throw fail(503, 'Unable to read screening dispatch records.'); return data; };
 const previewDigest = (letter, person) => createHash('sha256').update(JSON.stringify([letter.rendered_html, person.id, fullName(person), person.email])).digest('hex');
 const previewScreeningDispatch = async (db, id) => {

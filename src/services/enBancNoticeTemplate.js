@@ -23,9 +23,9 @@ const renderEnBancNotice = ({
   const project = escapeHtml(title);
   const date = formatDate(letterDate);
   const held = deliberatedOn ? ` held on ${formatDate(deliberatedOn)}` : '';
-  const coordinator = escapeHtml(signatories.coordinator || 'Engr. John Alvarez');
-  const director = escapeHtml(signatories.director || 'Dr. Roberto M. Bernardo');
-  const vicePresident = escapeHtml(signatories.vicePresident || 'Dr. Joel G. Fernando');
+  const coordinator = escapeHtml(signatories.coordinator || '');
+  const director = escapeHtml(signatories.director || '');
+  const vicePresident = escapeHtml(signatories.vicePresident || '');
   const cleanNote = typeof note === 'string' ? note.trim() : '';
 
   const headerHtml = `
@@ -43,16 +43,16 @@ const renderEnBancNotice = ({
     <p>Date: ${date}</p><br><p>${name}<br>Western Mindanao State University</p><br><p>Dear ${name}:</p>
     <p>Greetings!</p>
     <p>This has reference to your research proposal entitled “${project}” which was presented at the Agency In-House Review (AIHR) for Project Development and conditionally approved.</p>
-    <p>We are pleased to inform you that, after the en banc deliberation${held}, your proposal has been qualified for implementation.</p>
-    <p>You may now proceed with the technical review stage. Please submit your full-blown detailed research proposal through the RDEC Proposal Portal and watch for the assignment of technical reviewers.</p>
+    <p>We are pleased to inform you that, after the en banc deliberation${held}, your proposal has been qualified to proceed to technical review.</p>
+    <p>You may now proceed to technical review. If AIHR led to changes, submit an updated manuscript through Detailed Proposal Submission before reviewers are assigned. An identical second upload is not required. Later technical, budget, and implementation approvals remain separate.</p>
     ${cleanNote ? `<p><strong>Deliberation note:</strong><br>${escapeHtml(cleanNote).replace(/\r?\n/g, '<br>')}</p>` : ''}
     <p>Should you have any clarifications, kindly visit RDEC-RPDU. We are pleased to assist you.</p>
     <div class="signature">
       <p>Respectfully yours,</p>
-      ${signatureBlock(coordinator, 'Coordinator, RPDU', signatures.coordinator)}
-      <p class="note">Noted:</p>
-      ${signatureBlock(director, 'Director, RDEC', signatures.director)}
-      ${signatureBlock(vicePresident, 'Vice President, RESEL', signatures.vicePresident)}
+      ${coordinator ? signatureBlock(coordinator, 'Coordinator, RPDU', signatures.coordinator) : '<p>Research Project Development Unit</p>'}
+      ${director || vicePresident ? '<p class="note">Noted:</p>' : ''}
+      ${director ? signatureBlock(director, 'Director, RDEC', signatures.director) : ''}
+      ${vicePresident ? signatureBlock(vicePresident, 'Vice President, RESEL', signatures.vicePresident) : ''}
     </div>`;
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(templateCode)}</title><style>

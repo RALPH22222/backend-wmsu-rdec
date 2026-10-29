@@ -20,10 +20,10 @@ const NOT_CONFIGURED = 'Email delivery is not configured — the notice is avail
 const EMAIL_FAILED = 'The notice was issued in the portal but the email could not be sent.';
 
 const noticeEmail = ({ name, title, link, deliberatedOn, note }) => {
-  const subject = `WMSU RDEC | Approved for implementation | ${title}`;
+  const subject = `WMSU RDEC | Qualified for technical review | ${title}`;
   const held = deliberatedOn ? ` held on ${longDate(deliberatedOn)}` : '';
-  const intro = `We are pleased to inform you that, after the en banc deliberation${held}, your research proposal "${title}" has been qualified for implementation.`;
-  const next = 'You may now proceed with the technical review stage. Please submit your full-blown detailed research proposal through the RDEC Proposal Portal and watch for the assignment of technical reviewers.';
+  const intro = `We are pleased to inform you that, after the en banc deliberation${held}, your research proposal "${title}" has been qualified to proceed to technical review.`;
+  const next = 'You may now proceed to technical review. If AIHR led to changes, submit an updated manuscript through Detailed Proposal Submission before reviewers are assigned. An identical second upload is not required. Later technical, budget, and implementation approvals remain separate.';
   const text = [
     `Dear ${name},`, '', intro, '', next, '',
     ...(note ? ['Deliberation note', note, ''] : []),
@@ -31,13 +31,13 @@ const noticeEmail = ({ name, title, link, deliberatedOn, note }) => {
     'Should you have any clarifications, kindly visit RDEC-RPDU.', '',
     'Respectfully,', 'Research Project Development Unit', 'Research Development and Evaluation Center', 'Western Mindanao State University',
   ].join('\n');
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Approved for implementation</title></head>
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Qualified for technical review</title></head>
 <body style="margin:0;padding:0;background:#f5f5f4;color:#17202d;font-family:Arial,Helvetica,sans-serif;">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f5f4;"><tr><td align="center" style="padding:24px 12px;">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;background:#ffffff;">
 <tr><td style="padding:28px 24px;background:#8b1026;color:#ffffff;"><p style="margin:0 0 8px;font-size:16px;font-weight:bold;">Western Mindanao State University</p><p style="margin:0;font-size:13px;line-height:1.6;">Research Development and Evaluation Center<br>Research Project Development Unit</p></td></tr>
 <tr><td style="padding:28px 24px;font-size:15px;line-height:1.7;overflow-wrap:anywhere;word-break:break-word;">
-<h1 style="margin:0 0 24px;font-size:24px;line-height:1.3;color:#17202d;">Approved for implementation</h1>
+<h1 style="margin:0 0 24px;font-size:24px;line-height:1.3;color:#17202d;">Qualified for technical review</h1>
 <p style="margin:0 0 16px;">Dear ${escapeHtml(name)},</p><p style="margin:0 0 16px;">${escapeHtml(intro)}</p><p style="margin:0 0 24px;">${escapeHtml(next)}</p>
 ${note ? `<h2 style="margin:0 0 12px;font-size:18px;">Deliberation note</h2><div style="margin:0 0 24px;padding:18px;background:#f8fafc;color:#334155;">${escapeHtml(note).replace(/\r?\n/g, '<br>')}</div>` : ''}
 <p style="margin:0 0 24px;"><a href="${escapeHtml(link)}" style="display:inline-block;padding:10px 18px;background:#C8102E;color:#ffffff;text-decoration:none;font-weight:bold;">Read the formal notice</a></p>
@@ -69,7 +69,7 @@ const dispatchEnBancNotice = async (db, { concept, decision = {}, actorId }, dep
   const html = renderLetter({ templateCode: CODES.enBanc, title, recipient: proponent, letterDate, deliberatedOn, note });
 
   const { data: existing, error: readError } = await db.from('official_letters').select('id,template_variables')
-    .eq('concept_proposal_id', concept.id).eq('template_code', CODES.enBanc).eq('recipient_id', proponent.id)
+    .eq('concept_proposal_id', concept.id).eq('template_code', CODES.enBanc).eq('recipient_id', proponent.id).is('superseded_at', null)
     .order('issued_at', { ascending: false }).limit(1).maybeSingle();
   if (readError) throw fail(503, `Unable to issue the en banc notice: ${readError.message}`);
 
@@ -113,15 +113,15 @@ const dispatchEnBancNotice = async (db, { concept, decision = {}, actorId }, dep
   return { letterId, emailStatus: dispatch.emailStatus, warning };
 };
 
-/** Removes the notice when the decision becomes NOT_APPROVED or is withdrawn. → { removed, emailWasSent } */
+/** Withdraws the portal copy while retaining the issued notice for staff history. */
 const retractEnBancNotice = async (db, conceptId) => {
   const { data, error } = await db.from('official_letters').select('id,template_variables')
-    .eq('concept_proposal_id', conceptId).eq('template_code', CODES.enBanc);
+    .eq('concept_proposal_id', conceptId).eq('template_code', CODES.enBanc).is('superseded_at', null);
   if (error) throw fail(503, `Unable to read the en banc notice: ${error.message}`);
   const rows = Array.isArray(data) ? data : data ? [data] : [];
   if (!rows.length) return { removed: false, emailWasSent: false };
-  const { error: deleteError } = await db.from('official_letters').delete()
-    .eq('concept_proposal_id', conceptId).eq('template_code', CODES.enBanc);
+  const { error: deleteError } = await db.from('official_letters').update({ superseded_at: new Date().toISOString() })
+    .eq('concept_proposal_id', conceptId).eq('template_code', CODES.enBanc).is('superseded_at', null);
   if (deleteError) throw fail(503, `Unable to remove the en banc notice: ${deleteError.message}`);
   return { removed: true, emailWasSent: rows.some((row) => row.template_variables?.dispatch?.emailStatus === 'sent') };
 };

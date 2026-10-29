@@ -1,5 +1,5 @@
 const path = require('path');
-const fs = require('fs');
+const { storeConceptFile, refreshDocumentUrls, removeStoredFiles } = require('../../services/pipelineStorage');
 const { randomUUID } = require('node:crypto');
 const supabase = require('../../config/supabase');
 const { getCallWindow } = require('../../utils/callWindow');
@@ -82,52 +82,13 @@ const mapResearchAgenda = (agenda) => {
 /**
  * Helper to upload buffer to Supabase Storage or save to local disk
  */
-const saveFile = async (file, folder, client) => {
-  const ext = path.extname(file.originalname).toLowerCase() || '.pdf';
-  const cleanName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const safeFilename = `${randomUUID()}_${cleanName}${ext}`;
-  const filename = `${folder}/${safeFilename}`;
-
-  // 1. Try uploading to Supabase Storage bucket 'concept-proposals'
-  try {
-    const storageClient = client || supabase;
-    const { data: uploadData, error: uploadError } = await storageClient.storage
-      .from('concept-proposals')
-      .upload(filename, file.buffer, {
-        contentType: file.mimetype,
-        upsert: false,
-      });
-
-    if (!uploadError && uploadData) {
-      const { data: publicUrlData } = storageClient.storage
-        .from('concept-proposals')
-        .getPublicUrl(filename);
-
-      if (publicUrlData && publicUrlData.publicUrl) {
-        return publicUrlData.publicUrl;
-      }
-    }
-  } catch (storageErr) {
-    console.warn('Supabase storage upload failed, saving to local disk fallback:', storageErr.message);
-  }
-
-  // 2. Local disk fallback
-  const localDir = path.join(__dirname, '../../../public/uploads/concept-proposals');
-  if (!fs.existsSync(localDir)) {
-    fs.mkdirSync(localDir, { recursive: true });
-  }
-
-  const localFilePath = path.join(localDir, safeFilename);
-  fs.writeFileSync(localFilePath, file.buffer);
-
-  return `/uploads/concept-proposals/${safeFilename}`;
-};
-
 /**
  * POST /api/proponent/concept-proposals
  * Submit a concept proposal with title char limits and document size limits
  */
 const submitConceptProposal = async (req, res, next) => {
+  const uploaded = [];
+  let committed = false;
   try {
     const userId = req.user.id;
     const client = req.scopedSupabase || supabase;
@@ -143,7 +104,6 @@ const submitConceptProposal = async (req, res, next) => {
       customResearchAgenda,
       proposed_budget,
       proposedBudget,
-      concept_paper_file_url,
     } = req.body;
 
     const requestedCallId = call_id || callId || call_for_proposal_id;
@@ -257,43 +217,22 @@ const submitConceptProposal = async (req, res, next) => {
       (files.endorsementFile && files.endorsementFile[0]) ||
       null;
 
-    // Validate before storing either document; a URL cannot establish PDF content.
-    if (!endorsementFile) {
-      return res.status(400).json({ success: false, code: 'ENDORSEMENT_PDF_REQUIRED', message: 'Please upload your Dean Endorsement Form as a PDF file (max 15 MB).' });
+    const memoFile = files.college_memo_file?.[0] || files.collegeMemoFile?.[0];
+    for (const [snake, camel] of [['concept_paper_file', 'conceptPaperFile'], ['endorsement_file', 'endorsementFile'], ['college_memo_file', 'collegeMemoFile']]) {
+      if ((files[snake]?.length || 0) + (files[camel]?.length || 0) > 1) return res.status(400).json({ success: false, message: 'Upload each document once; duplicate aliases are not allowed.' });
     }
-    if (path.extname(endorsementFile.originalname).toLowerCase() !== '.pdf'
-      || endorsementFile.mimetype !== 'application/pdf'
-      || !Buffer.isBuffer(endorsementFile.buffer)
-      || endorsementFile.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
-      return res.status(400).json({ success: false, code: 'INVALID_FILE_TYPE', message: 'The Dean Endorsement Form must be a PDF document. Please upload the original PDF file.' });
+    if (!conceptFile || !endorsementFile || !memoFile) return res.status(400).json({ success: false, message: 'Upload the concept proposal, college endorsement memo, and endorsement form separately.' });
+    for (const file of [conceptFile, memoFile, endorsementFile]) {
+      if (!Buffer.isBuffer(file.buffer) || !file.buffer.length || file.size > MAX_FILE_SIZE || file.buffer.length > MAX_FILE_SIZE) return res.status(400).json({ success: false, message: 'Each document must contain data and be 15 MB or smaller.' });
     }
-    if (endorsementFile.size > MAX_FILE_SIZE) {
-      return res.status(400).json({ success: false, code: 'LIMIT_FILE_SIZE', message: 'Endorsement PDF must not exceed 15 MB.' });
+    for (const file of [memoFile, endorsementFile]) {
+      if (path.extname(file.originalname).toLowerCase() !== '.pdf' || file.mimetype !== 'application/pdf' || file.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') return res.status(400).json({ success: false, message: 'The college memo and endorsement form must be genuine PDF documents.' });
     }
-
-    let finalConceptUrl = concept_paper_file_url || null;
-
-    // Validate Concept Paper Document
-    if (conceptFile) {
-      if (conceptFile.size > MAX_FILE_SIZE) {
-        return res.status(400).json({
-          success: false,
-          message: `Concept paper document exceeds the ${MAX_FILE_SIZE / (1024 * 1024)}MB size limit.`,
-          file: conceptFile.originalname,
-          sizeMb: (conceptFile.size / (1024 * 1024)).toFixed(2),
-        });
-      }
-      finalConceptUrl = await saveFile(conceptFile, `calls/${targetCallId}/concepts`, client);
-    }
-
-    if (!finalConceptUrl) {
-      return res.status(400).json({
-        success: false,
-        message: 'Concept proposal document (concept_paper_file) is required.',
-      });
-    }
-
-    const finalEndorsementUrl = await saveFile(endorsementFile, `calls/${targetCallId}/endorsements`, client);
+    const proposalId = randomUUID();
+    uploaded.push(await storeConceptFile(supabase.admin, proposalId, 'concept', conceptFile));
+    uploaded.push(await storeConceptFile(supabase.admin, proposalId, 'college-memo', memoFile));
+    uploaded.push(await storeConceptFile(supabase.admin, proposalId, 'endorsement', endorsementFile));
+    const [finalConceptUrl, finalMemoUrl, finalEndorsementUrl] = uploaded;
 
     // ==========================================
     // 6. Insert Into public.concept_proposals
@@ -305,6 +244,10 @@ const submitConceptProposal = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'This submission window closed before your proposal was saved. No proposal was submitted.' });
     }
     const insertPayload = {
+      id: proposalId,
+      college_memo_file_url: finalMemoUrl,
+      college_memo_file_name: memoFile.originalname,
+      college_memo_file_size: memoFile.size,
       call_id: targetCallId,
       proponent_id: userId,
       title: rawTitle,
@@ -337,10 +280,11 @@ const submitConceptProposal = async (req, res, next) => {
       });
     }
 
+    committed = true;
     return res.status(201).json({
       success: true,
       message: 'Concept proposal successfully submitted.',
-      data: insertedProposal,
+      data: await refreshDocumentUrls(supabase.admin, insertedProposal),
     });
   } catch (err) {
     console.error('Unexpected error in submitConceptProposal:', err);
@@ -349,7 +293,10 @@ const submitConceptProposal = async (req, res, next) => {
       message: 'Internal server error while processing concept proposal.',
       error: err.message,
     });
+   } finally {
+    if (!committed && uploaded.length) await removeStoredFiles(supabase.admin, uploaded);
   }
+
 };
 
 /**
@@ -383,7 +330,7 @@ const getMyProposals = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       count: data ? data.length : 0,
-      data: data || [],
+      data: await refreshDocumentUrls(client, data || []),
     });
   } catch (err) {
     return res.status(500).json({
@@ -428,7 +375,7 @@ const getProposalById = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      data,
+      data: await refreshDocumentUrls(client, data),
     });
   } catch (err) {
     return res.status(500).json({

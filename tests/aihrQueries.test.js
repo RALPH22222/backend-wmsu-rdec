@@ -72,16 +72,16 @@ test('enBanc.notice picks the latest notice for the proponent when there are sev
   assert.deepEqual(toAihrConcept(row({ en_banc: enBanc, letters: [...letters].reverse() })).enBanc.notice, expected);
 });
 
-test('listAihrConcepts and loadAihrConcept embed only the en banc notice letters', async () => {
+test('listAihrConcepts and loadAihrConcept embed only qualification notice letters', async () => {
   const calls = [];
   const db = { from: (table) => { const ops = []; calls.push({ table, ops }); const b = {};
-    for (const op of ['select', 'eq', 'order']) b[op] = (...args) => { ops.push([op, ...args]); return b; };
+    for (const op of ['select', 'eq', 'in', 'order']) b[op] = (...args) => { ops.push([op, ...args]); return b; };
     b.maybeSingle = () => Promise.resolve({ data: null, error: null });
     b.then = (resolve, reject) => Promise.resolve({ data: [], error: null }).then(resolve, reject);
     return b; } };
   await listAihrConcepts(db);
   await loadAihrConcept(db, 'c-1');
   for (const { ops } of calls) {
-    assert.ok(ops.some(([op, column, value]) => op === 'eq' && column === 'letters.template_code' && value === 'EN_BANC_NOTICE'), JSON.stringify(ops));
+    assert.ok(ops.some(([op, column, value]) => op === 'in' && column === 'letters.template_code' && JSON.stringify(value) === JSON.stringify(['EN_BANC_NOTICE', 'AIHR_PASS_NOTICE'])), JSON.stringify(ops));
   }
 });

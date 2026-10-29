@@ -17,8 +17,8 @@ const CONCEPT_SELECT = `
     logger:users!aihr_results_logged_by_fkey(first_name, middle_name, last_name, suffix)),
   en_banc:en_banc_decisions(id, outcome, note, deliberated_on, decided_by, decided_at,
     decider:users!en_banc_decisions_decided_by_fkey(first_name, middle_name, last_name, suffix)),
-  detail:detailed_proposals(id, status, detailed_file_url, submitted_at, reviews:technical_reviews(id)),
-  letters:official_letters(id, template_code, recipient_id, issued_at, dispatch:template_variables->dispatch)
+  detail:detailed_proposals(id, technical_started_at, status, detailed_file_url, submitted_at, reviews:technical_reviews(id)),
+  letters:official_letters(id, template_code, recipient_id, issued_at, superseded_at, dispatch:template_variables->dispatch)
 `;
 
 const run = async (query, what) => {
@@ -30,10 +30,10 @@ const run = async (query, what) => {
 const byScreenedDesc = (a, b) => (Date.parse(one(b.screening)?.reviewed_at || 0) - Date.parse(one(a.screening)?.reviewed_at || 0)) || String(a.id).localeCompare(String(b.id));
 
 const listAihrConcepts = async (db) =>
-  ((await run(db.from('concept_proposals').select(CONCEPT_SELECT).eq('screening.decision', 'PASS').eq('letters.template_code', CODES.enBanc), 'AIHR concepts')) || []).sort(byScreenedDesc);
+  ((await run(db.from('concept_proposals').select(CONCEPT_SELECT).eq('screening.decision', 'PASS').in('letters.template_code', [CODES.enBanc, CODES.aihrPass]), 'AIHR concepts')) || []).sort(byScreenedDesc);
 
 const loadAihrConcept = async (db, id) =>
-  (await run(db.from('concept_proposals').select(CONCEPT_SELECT).eq('id', id).eq('screening.decision', 'PASS').eq('letters.template_code', CODES.enBanc).maybeSingle(), 'the concept proposal')) || null;
+  (await run(db.from('concept_proposals').select(CONCEPT_SELECT).eq('id', id).eq('screening.decision', 'PASS').in('letters.template_code', [CODES.enBanc, CODES.aihrPass]).maybeSingle(), 'the concept proposal')) || null;
 
 /** The facts the rules need, read off a CONCEPT_SELECT row. */
 const factsOf = (row) => {
@@ -46,14 +46,14 @@ const factsOf = (row) => {
     outcome: enBanc?.outcome || null,
     detailedSubmitted: Boolean(detail) && !pipelineRules.isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL),
     hasDecision: Boolean(enBanc),
-    technicalStarted: Boolean(detail && ((detail.reviews || []).length || detail.status !== 'PENDING_ASSIGNMENT')),
+    technicalStarted: Boolean(detail && (detail.technical_started_at || (detail.reviews || []).length || detail.status !== 'PENDING_ASSIGNMENT')),
   };
 };
 
 /** The flow 5.1 notice addressed to the proponent (latest if several), or null. */
 const noticeOf = (row, proponentId) => {
   const letter = (row.letters || [])
-    .filter((item) => item.template_code === CODES.enBanc && proponentId && item.recipient_id === proponentId)
+    .filter((item) => [CODES.enBanc, CODES.aihrPass].includes(item.template_code) && !item.superseded_at && proponentId && item.recipient_id === proponentId)
     .sort((a, b) => Date.parse(b.issued_at || 0) - Date.parse(a.issued_at || 0))[0];
   return letter ? { letterId: letter.id, issuedAt: letter.issued_at, emailStatus: letter.dispatch?.emailStatus || 'not_sent' } : null;
 };
@@ -72,6 +72,7 @@ const toAihrConcept = (row) => {
     proponent: { id: proponent?.id || null, name: fullName(proponent) || 'Unknown proponent', department: departmentOf(proponent) },
     screenedAt: one(row.screening)?.reviewed_at || null,
     stage: rules.stageFor(facts),
+    qualificationNotice: noticeOf(row, proponent?.id),
     aihr: aihr ? {
       verdict: aihr.verdict, score: aihr.score == null ? null : Number(aihr.score), presentedOn: aihr.presented_on, remarks: aihr.remarks || '',
       scoresheetFileUrl: aihr.scoresheet_file_url, loggedBy: fullName(one(aihr.logger)) || 'RPDU', loggedAt: aihr.logged_at, updatedAt: aihr.updated_at,

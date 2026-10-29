@@ -199,7 +199,7 @@ router.get('/mine', async (req, res, next) => {
     const { templateCode } = req.query;
     if (templateCode && !Object.values(CODES).includes(templateCode)) throw fail(400, 'Unknown letter template.');
     let query = client().from('official_letters')
-      .select('id,concept_proposal_id,template_code,template_variables,letter_date,issued_at')
+      .select('id,concept_proposal_id,template_code,template_variables,letter_date,issued_at,superseded_at')
       .eq('recipient_id', req.user.id)
       .order('issued_at', { ascending: false });
     if (templateCode) query = query.eq('template_code', templateCode);
@@ -291,7 +291,7 @@ router.get('/mine/:id', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) throw fail(400, 'Invalid letter ID.');
     const letter = await single(client().from('official_letters')
-      .select('id,template_code,rendered_html,template_variables')
+      .select('id,template_code,rendered_html,template_variables,superseded_at')
       .eq('id', req.params.id)
       .eq('recipient_id', req.user.id)
       .maybeSingle());
@@ -434,7 +434,7 @@ const validateInput = async (db, input) => {
   const { conceptId, templateCode, letterDate = todayInManila(), reviewId, signatories = {}, signatures = {}, attachments = [] } = input;
   if (!conceptId || !uuid.test(conceptId)) throw fail(400, 'Valid concept proposal ID is required.');
   if (!templateCode || !Object.values(CODES).includes(templateCode)) throw fail(400, 'Valid letter template code is required.');
-  if (templateCode === CODES.enBanc) throw fail(400, 'The en banc notice is issued automatically when the en banc decision is recorded.');
+  if ([CODES.enBanc, CODES.aihrPass].includes(templateCode)) throw fail(400, 'The en banc notice is issued automatically when the en banc decision is recorded.');
   const concept = await single(db.from('concept_proposals').select('id,title,proponent_id').eq('id', conceptId).maybeSingle());
   if (!concept) throw fail(404, 'Concept proposal not found.');
   const isScreening = templateCode === CODES.screening;

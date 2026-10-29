@@ -18,7 +18,10 @@ const storeFile = async (db, bucket, objectPath, file) => {
   const { error: uploadError } = await db.storage.from(bucket).upload(objectPath, file.buffer, { contentType: file.mimetype, upsert: false });
   if (uploadError) throw fail(503, `Storage upload failed: ${uploadError.message}`);
   const { data, error } = await db.storage.from(bucket).createSignedUrl(objectPath, SIGNED_URL_TTL_SECONDS);
-  if (error || !data?.signedUrl) throw fail(503, `Could not generate a document link: ${error?.message || 'unknown error'}`);
+  if (error || !data?.signedUrl) {
+    await db.storage.from(bucket).remove([objectPath]);
+    throw fail(503, `Could not generate a document link: ${error?.message || 'unknown error'}`);
+  }
   return data.signedUrl;
 };
 
@@ -50,6 +53,7 @@ const refreshDocumentUrls = async (db, value) => {
   const origin = new URL(process.env.SUPABASE_URL).origin;
   const signed = new Map();
   const urlFields = new Set([
+    'dataUrl', 'concept_paper_file_url', 'endorsement_file_url', 'college_memo_file_url',
     'manuscriptUrl', 'revisedFileUrl', 'actionSheetFileUrl', 'revisionHistoryFileUrl',
     'assessmentFileUrl', 'actionSheetUrl', 'fileUrl', 'scoresheetFileUrl',
     'detailed_file_url', 'revised_file_url', 'action_sheet_file_url', 'revision_history_file_url',
@@ -84,4 +88,17 @@ const refreshDocumentUrls = async (db, value) => {
   return visit(value);
 };
 
-module.exports = { storeProposalFile, storeReviewFile, storeConceptFile, storeExternalFundingFile, refreshDocumentUrls, SIGNED_URL_TTL_SECONDS };
+const removeStoredFiles = async (db, urls) => {
+  for (const raw of urls) {
+    try {
+      const url = new URL(raw);
+      if (url.origin !== new URL(process.env.SUPABASE_URL).origin) continue;
+      const match = /^\/storage\/v1\/object\/(?:sign|public|authenticated)\/(proposals|reviews)\/(.+)$/.exec(url.pathname);
+      if (match) {
+        const { error } = await db.storage.from(match[1]).remove([decodeURIComponent(match[2])]);
+        if (error) console.error('Orphan document cleanup failed:', error.message);
+      }
+    } catch (error) { console.error('Orphan document cleanup failed:', error.message); }
+  }
+};
+module.exports = { storeProposalFile, storeReviewFile, storeConceptFile, storeExternalFundingFile, refreshDocumentUrls, removeStoredFiles, SIGNED_URL_TTL_SECONDS };

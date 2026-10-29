@@ -8,7 +8,7 @@ const { listReceivedExternalFundingRequests, getExternalFundingDocumentUrl } = r
 const requestId = '00000000-0000-4000-8000-000000000001';
 const row = {
   id: requestId, proponent_id: 'owner', request_form_name: 'form.docx', approval_letter_name: 'approval.pdf', status: 'SUBMITTED', submitted_at: '2026-10-21T01:00:00Z',
-  request_form_path: `external-funding/${requestId}/request-form.docx`, approval_letter_path: `external-funding/${requestId}/approval-letter.pdf`,
+  request_form_path: `external-funding/${requestId}/request-form.docx`, approval_letter_path: `external-funding/${requestId}/approval-letter.pdf`, manuscript_path: `external-funding/${requestId}/manuscript.pdf`,
   proponent: { first_name: 'Ana', middle_name: null, last_name: 'Cruz', suffix: null, email: 'ana@example.org', departments: { name: 'College of Science' } },
 };
 
@@ -51,9 +51,9 @@ test('received request list includes proponent details without fetching or expos
 
 test('opening a document signs only the requested file for one hour', async () => {
   const f = fixture();
-  for (const kind of ['request-form', 'approval-letter']) assert.match(await getExternalFundingDocumentUrl(f.db, requestId, kind), /^https:\/\//);
-  assert.deepEqual(f.selections, ['request_form_path', 'approval_letter_path']);
-  assert.deepEqual(f.signed, [{ path: row.request_form_path, ttl: 3600 }, { path: row.approval_letter_path, ttl: 3600 }]);
+  for (const kind of ['request-form', 'approval-letter', 'manuscript']) assert.match(await getExternalFundingDocumentUrl(f.db, requestId, kind), /^https:\/\//);
+  assert.deepEqual(f.selections, ['request_form_path', 'approval_letter_path', 'manuscript_path']);
+  assert.deepEqual(f.signed, [{ path: row.request_form_path, ttl: 3600 }, { path: row.approval_letter_path, ttl: 3600 }, { path: row.manuscript_path, ttl: 3600 }]);
 });
 
 test('invalid request IDs or document types never access the database', async () => {
@@ -108,7 +108,7 @@ test('pipeline routes allow only RPDU/Admin to receive requests and open documen
   }
   assert.equal(f.signed.length, 0, 'Loading the list must not generate document links');
   for (const [id, expected] of [['staff', 200], ['admin', 200], ['owner', 403], ['evaluator', 403], ['', 401]]) {
-    const response = await fetch(`${base}/${requestId}/documents/request-form`, { headers: id ? { Authorization: `Bearer ${id}` } : {} });
+    const response = await fetch(`${base}/${requestId}/documents/manuscript`, { headers: id ? { Authorization: `Bearer ${id}` } : {} });
     assert.equal(response.status, expected, `${id || 'anonymous'} document access`);
   }
   assert.equal(f.signed.length, 2);

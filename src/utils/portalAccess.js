@@ -13,11 +13,13 @@ const getPortalAccess = async (client, userId) => {
     return { allowed: false, role: profile.role, accessibleCallIds: [], submissionCallId: null };
   }
 
-  const [callsResult, proposalsResult] = await Promise.all([
+  const [callsResult, proposalsResult, externalResult] = await Promise.all([
     client.from('call_for_proposals').select('id, status, start_date, end_date').in('status', ['OPEN', 'CLOSED']),
     client.from('concept_proposals').select('call_id').eq('proponent_id', userId),
+    client.from('external_funding_requests').select('id').eq('proponent_id', userId).limit(1),
   ]);
   if (callsResult.error) throw callsResult.error;
+  if (externalResult.error) throw externalResult.error;
   if (proposalsResult.error) throw proposalsResult.error;
   const submittedCallIds = new Set((proposalsResult.data || []).map((proposal) => proposal.call_id));
   const calls = callsResult.data || [];
@@ -27,7 +29,7 @@ const getPortalAccess = async (client, userId) => {
     : null;
   const accessibleCallIds = [...new Set([...submittedCallIds, ...(submissionCallId ? [submissionCallId] : [])])];
   return {
-    allowed: accessibleCallIds.length > 0, role: profile.role, accessibleCallIds, submissionCallId,
+    allowed: accessibleCallIds.length > 0 || Boolean(externalResult.data?.length), role: profile.role, accessibleCallIds, submissionCallId,
   };
 };
 

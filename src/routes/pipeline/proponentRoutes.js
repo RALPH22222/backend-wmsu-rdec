@@ -1,12 +1,12 @@
 const express = require('express');
-const { randomUUID } = require('node:crypto');
+const { saveExternalPacket } = require('../../services/externalFundingIntake');
 const { requireAuth, requireAuthWithoutCallWindow } = require('../../middlewares/auth/requireAuth');
 const { requireRole } = require('../../middlewares/auth/requireRole');
 const { uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision } = require('../../middlewares/upload/pipelineUpload');
 const queries = require('../../services/pipelineQueries');
 const actions = require('../../services/pipelineActions');
 const { parseRound, canUploadRevision } = require('../../services/pipelineRules');
-const { storeExternalFundingFile, refreshDocumentUrls } = require('../../services/pipelineStorage');
+const { refreshDocumentUrls } = require('../../services/pipelineStorage');
 const { compileRevisionHistory, DOCX_MIME } = require('../../services/revisionHistoryDocx');
 
 const router = express.Router();
@@ -17,7 +17,7 @@ const externalFundingProponentOnly = [requireAuthWithoutCallWindow, requireRole(
 router.get('/external-funding-requests', ...externalFundingProponentOnly, async (req, res, next) => {
   try {
     const { data, error } = await req.db.from('external_funding_requests')
-      .select('id, request_form_path, approval_letter_path, request_form_name, approval_letter_name, status, submitted_at')
+      .select('id, title, reference, manuscript_path, manuscript_name, cleared_at, request_form_path, approval_letter_path, request_form_name, approval_letter_name, status, submitted_at')
       .eq('proponent_id', req.user.id).order('submitted_at', { ascending: false });
     if (error) throw error;
     const requests = await Promise.all((data || []).map(async (row) => {
@@ -27,7 +27,10 @@ router.get('/external-funding-requests', ...externalFundingProponentOnly, async 
         bucket.createSignedUrl(row.approval_letter_path, 60 * 60),
       ]);
       if (form.error || letter.error) throw new Error(form.error?.message || letter.error?.message || 'Unable to create document links.');
+      const manuscript = row.manuscript_path ? await bucket.createSignedUrl(row.manuscript_path, 3600) : null;
+      if (manuscript?.error) throw new Error("Unable to open manuscript. Retry.");
       return {
+        title: row.title, reference: row.reference, manuscriptName: row.manuscript_name, manuscriptUrl: manuscript?.data?.signedUrl || null, clearedAt: row.cleared_at, complete: Boolean(row.title && row.manuscript_path),
         id: row.id,
         requestFormName: row.request_form_name,
         requestFormUrl: form.data.signedUrl,
@@ -42,32 +45,17 @@ router.get('/external-funding-requests', ...externalFundingProponentOnly, async 
 });
 
 router.post('/external-funding-requests', ...externalFundingProponentOnly, uploadExternalFundingRequest, async (req, res, next) => {
-  const requestForm = req.files?.request_form_file?.[0];
-  const approvalLetter = req.files?.approval_letter_file?.[0];
-  if (!requestForm || !approvalLetter) {
-    return res.status(400).json({ success: false, message: 'Upload both the completed endorsement request form and approval letter.' });
-  }
-
-  const requestId = randomUUID();
-  const uploadedPaths = [];
   try {
-    uploadedPaths.push(await storeExternalFundingFile(req.db, requestId, 'request-form', requestForm));
-    uploadedPaths.push(await storeExternalFundingFile(req.db, requestId, 'approval-letter', approvalLetter));
-    const { data, error } = await req.db.from('external_funding_requests').insert({
-      id: requestId,
-      proponent_id: req.user.id,
-      request_form_path: uploadedPaths[0],
-      approval_letter_path: uploadedPaths[1],
-      request_form_name: requestForm.originalname,
-      approval_letter_name: approvalLetter.originalname,
-      status: 'SUBMITTED',
-    }).select('id, status, submitted_at').single();
-    if (error) throw error;
+    const data = await saveExternalPacket(req.db, { actorId: req.user.id, ownerId: req.user.id, body: req.body, files: req.files });
     res.status(201).json({ success: true, data: { id: data.id, status: data.status, submittedAt: data.submitted_at } });
-  } catch (error) {
-    if (uploadedPaths.length) await req.db.storage.from('proposals').remove(uploadedPaths);
-    next(error);
-  }
+  } catch (error) { next(error); }
+});
+router.put('/external-funding-requests/:id/complete', requireAuthWithoutCallWindow, requireRole('PROPONENT', 'RPDU', 'ADMIN'), uploadExternalFundingRequest, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid request ID.' });
+    const data = await saveExternalPacket(req.db, { actorId: req.user.id, ownerId: req.role === 'PROPONENT' ? req.user.id : undefined, requestId: req.params.id, body: req.body, files: req.files });
+    res.json({ success: true, data: { id: data.id } });
+  } catch (error) { next(error); }
 });
 
 router.get('/my-proposals', ...proponentOnly, async (req, res, next) => {
@@ -86,6 +74,14 @@ router.post('/proposals', ...proponentOnly, uploadDetailedProposal, async (req, 
     if (typeof conceptProposalId !== 'string' || !uuid.test(conceptProposalId)) return res.status(400).json({ success: false, message: 'Invalid concept proposal ID.' });
     const proposal = await actions.submitDetailedProposal(req.db, { conceptProposalId, userId: req.user.id, file: req.files?.detailed_file?.[0] });
     res.status(201).json({ success: true, data: await refreshDocumentUrls(req.db, proposal) });
+  } catch (error) { next(error); }
+});
+
+router.post('/proposals/:id/post-aihr', ...proponentOnly, uploadDetailedProposal, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid proposal ID.' });
+    const data = await actions.updateAfterAihr(req.db, { proposalId: req.params.id, userId: req.user.id, file: req.files?.detailed_file?.[0] });
+    res.json({ success: true, data: await refreshDocumentUrls(req.db, data) });
   } catch (error) { next(error); }
 });
 

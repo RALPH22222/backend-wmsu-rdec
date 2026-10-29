@@ -19,6 +19,7 @@ const formatScreeningProposal = (proposal) => {
   const submitted = proposal.submitted_at;
   return {
     id: proposal.id,
+    screeningLockedReason: detail && !isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL) ? 'A detailed manuscript has been received.' : one(proposal.attendance) ? 'AIHR attendance has been recorded.' : one(proposal.aihr) ? 'An AIHR outcome has been recorded.' : one(proposal.en_banc) ? 'An en banc decision has been recorded.' : detail && (detail.technical_started_at || detail.status !== 'PENDING_ASSIGNMENT' || detail.reviews?.length || detail.revisions?.length || detail.history?.some((h) => h.status !== 'PENDING_ASSIGNMENT')) ? 'Technical-review activity exists.' : null,
     proponentId: proposal.proponent_id,
     code: `CP-${submitted ? localDate(submitted).slice(0, 4) : 'WMSU'}-${proposal.id.slice(0, 8).toUpperCase()}`,
     title: proposal.title,
@@ -47,7 +48,8 @@ const formatScreeningProposal = (proposal) => {
     },
     attachments: [
       attachment(proposal.concept_paper_file_url, 'concept_proposal', 'Concept Proposal'),
-      attachment(proposal.endorsement_file_url, 'endorsement_pdf', 'Endorsement Form'),
+      { ...attachment(proposal.endorsement_file_url, 'endorsement_pdf', 'Endorsement Form'), label: proposal.college_memo_file_url ? 'Endorsement form' : 'Existing endorsement PDF ? college memo not separately recorded' },
+      attachment(proposal.college_memo_file_url, 'college_memo', 'College endorsement memo'),
     ].filter(Boolean),
     screeningRemarks: screening?.rejection_reason || '',
     reviewDetails: screening?.review_details || null,
@@ -62,8 +64,9 @@ const formatScreeningProposal = (proposal) => {
 
 const selection = `
   id,call_id,proponent_id,title,research_agenda,custom_research_agenda,proposed_budget,
-  submitted_at,concept_paper_file_url,endorsement_file_url,
-  detail:detailed_proposals(detailed_file_url,submitted_at),
+  submitted_at,concept_paper_file_url,endorsement_file_url,college_memo_file_url,
+  detail:detailed_proposals(detailed_file_url,submitted_at,status,technical_started_at,reviews:technical_reviews(id),revisions:proposal_revisions(id),history:detailed_proposal_status_history(status)),
+  attendance:aihr_presentations(concept_proposal_id), aihr:aihr_results(id), en_banc:en_banc_decisions(id),
   call:call_for_proposals(title),
   proponent:users!concept_proposals_proponent_id_fkey(
     first_name,middle_name,last_name,suffix,email,college_department,is_eligible_to_submit,
