@@ -221,18 +221,19 @@ const submitConceptProposal = async (req, res, next) => {
     for (const [snake, camel] of [['concept_paper_file', 'conceptPaperFile'], ['endorsement_file', 'endorsementFile'], ['college_memo_file', 'collegeMemoFile']]) {
       if ((files[snake]?.length || 0) + (files[camel]?.length || 0) > 1) return res.status(400).json({ success: false, message: 'Upload each document once; duplicate aliases are not allowed.' });
     }
-    if (!conceptFile || !endorsementFile || !memoFile) return res.status(400).json({ success: false, message: 'Upload the concept proposal, college endorsement memo, and endorsement form separately.' });
-    for (const file of [conceptFile, memoFile, endorsementFile]) {
+    if (!conceptFile || !endorsementFile) return res.status(400).json({ success: false, message: 'Upload the concept proposal and endorsement form.' });
+    for (const file of [conceptFile, memoFile, endorsementFile].filter(Boolean)) {
       if (!Buffer.isBuffer(file.buffer) || !file.buffer.length || file.size > MAX_FILE_SIZE || file.buffer.length > MAX_FILE_SIZE) return res.status(400).json({ success: false, message: 'Each document must contain data and be 15 MB or smaller.' });
     }
-    for (const file of [memoFile, endorsementFile]) {
+    for (const file of [memoFile, endorsementFile].filter(Boolean)) {
       if (path.extname(file.originalname).toLowerCase() !== '.pdf' || file.mimetype !== 'application/pdf' || file.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') return res.status(400).json({ success: false, message: 'The college memo and endorsement form must be genuine PDF documents.' });
     }
     const proposalId = randomUUID();
     uploaded.push(await storeConceptFile(supabase.admin, proposalId, 'concept', conceptFile));
-    uploaded.push(await storeConceptFile(supabase.admin, proposalId, 'college-memo', memoFile));
     uploaded.push(await storeConceptFile(supabase.admin, proposalId, 'endorsement', endorsementFile));
-    const [finalConceptUrl, finalMemoUrl, finalEndorsementUrl] = uploaded;
+    const [finalConceptUrl, finalEndorsementUrl] = uploaded;
+    const finalMemoUrl = memoFile ? await storeConceptFile(supabase.admin, proposalId, 'college-memo', memoFile) : null;
+    if (finalMemoUrl) uploaded.push(finalMemoUrl);
 
     // ==========================================
     // 6. Insert Into public.concept_proposals
@@ -246,8 +247,8 @@ const submitConceptProposal = async (req, res, next) => {
     const insertPayload = {
       id: proposalId,
       college_memo_file_url: finalMemoUrl,
-      college_memo_file_name: memoFile.originalname,
-      college_memo_file_size: memoFile.size,
+      college_memo_file_name: memoFile?.originalname || null,
+      college_memo_file_size: memoFile?.size || null,
       call_id: targetCallId,
       proponent_id: userId,
       title: rawTitle,

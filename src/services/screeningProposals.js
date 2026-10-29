@@ -48,7 +48,7 @@ const formatScreeningProposal = (proposal) => {
     },
     attachments: [
       attachment(proposal.concept_paper_file_url, 'concept_proposal', 'Concept Proposal'),
-      { ...attachment(proposal.endorsement_file_url, 'endorsement_pdf', 'Endorsement Form'), label: proposal.college_memo_file_url ? 'Endorsement form' : 'Existing endorsement PDF ? college memo not separately recorded' },
+      { ...attachment(proposal.endorsement_file_url, 'endorsement_pdf', 'Endorsement Form'), label: 'Endorsement form' },
       attachment(proposal.college_memo_file_url, 'college_memo', 'College endorsement memo'),
     ].filter(Boolean),
     screeningRemarks: screening?.rejection_reason || '',

@@ -1,3 +1,5 @@
+> Update ? October 30, 2026: The user confirmed that the college endorsement memo and WMSU-RDEC-FR-001.00 endorsement form are the same submission document. Require one endorsement PDF containing both Dean and Research Coordinator endorsements, alongside the concept proposal. This supersedes separate-memo upload requirements below. Existing separately uploaded memos remain accessible; no database migration or deletion is required.
+
 # RPDU steps 1–6 schema change review
 
 Prepared October 29, 2026 (Asia/Manila). **Applied with user authorization.**

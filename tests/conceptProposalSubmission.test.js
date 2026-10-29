@@ -47,7 +47,7 @@ const runSubmission = async (overrides = {}, closeBeforeInsert = false) => {
     portalAccess: { role: 'PROPONENT', submissionCallId: 'open-call' },
     scopedSupabase,
     body: { title: 'Research proposal', research_agenda: 'HEALTH', concept_paper_file_url: '/concept.pdf', proponent_id: 'forged-owner', status: 'APPROVED' },
-    files: { concept_paper_file: [pdf], college_memo_file: [pdf], endorsement_file: [pdf] },
+    files: { concept_paper_file: [pdf], endorsement_file: [pdf] },
     ...overrides,
   };
   const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
@@ -56,12 +56,15 @@ const runSubmission = async (overrides = {}, closeBeforeInsert = false) => {
 };
 
 test('validated submission uses backend insert and binds ownership to the authenticated user', async () => {
-  const { res, writes } = await runSubmission();
+  const { res, writes, uploads } = await runSubmission();
   assert.equal(res.statusCode, 201);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].proponent_id, 'authenticated-owner');
   assert.equal(writes[0].call_id, 'open-call');
   assert.equal(writes[0].status, 'SUBMITTED');
+  assert.equal(uploads.length, 2);
+  assert.equal(writes[0].college_memo_file_url, null);
+  assert.match(writes[0].endorsement_file_url, /endorsement-/);
 });
 
 test('backend insert remains inaccessible without proponent eligibility', async () => {
@@ -79,15 +82,17 @@ test('wrong call and a window closing before insert still reject submission', as
   const closedCall = await runSubmission({}, true);
   assert.equal(closedCall.res.statusCode, 400);
   assert.equal(closedCall.writes.length, 0);
-  assert.equal(closedCall.uploads.length, 3);
+  assert.equal(closedCall.uploads.length, 2);
   assert.deepEqual(closedCall.removed, closedCall.uploads);
 });
 
 test('missing, duplicate, oversized and non-PDF endorsements upload nothing', async () => {
   const valid = { concept_paper_file: [pdf], college_memo_file: [pdf], endorsement_file: [pdf] };
   for (const files of [
-    { ...valid, college_memo_file: [] }, { ...valid, endorsement_file: [] },
+    { ...valid, concept_paper_file: [] }, { ...valid, endorsement_file: [] },
     { ...valid, endorsementFile: [pdf] },
+    { ...valid, endorsement_file: [{ ...pdf, buffer: Buffer.from('not pdf') }] },
+    { ...valid, endorsement_file: [{ ...pdf, size: 15728641 }] },
     { ...valid, college_memo_file: [{ ...pdf, buffer: Buffer.from('not pdf') }] },
     { ...valid, college_memo_file: [{ ...pdf, size: 15728641 }] },
   ]) {
@@ -96,4 +101,12 @@ test('missing, duplicate, oversized and non-PDF endorsements upload nothing', as
     assert.equal(result.uploads.length, 0);
     assert.equal(result.writes.length, 0);
   }
+});
+
+test('older clients can still submit a separately recorded memo', async () => {
+  const { res, writes, uploads } = await runSubmission({ files: { concept_paper_file: [pdf], endorsement_file: [pdf], college_memo_file: [pdf] } });
+  assert.equal(res.statusCode, 201);
+  assert.equal(uploads.length, 3);
+  assert.match(writes[0].college_memo_file_url, /college-memo-/);
+  assert.match(writes[0].endorsement_file_url, /endorsement-/);
 });
