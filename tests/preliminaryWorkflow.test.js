@@ -45,18 +45,19 @@ test('a passed concept with no AIHR result accepts a detailed upload but cannot 
     { table: 'detailed_proposal_status_history', result: { data: { id: 'history' } } },
   ];
   const db = scriptedDb(steps, writes);
-  const result = await submitDetailedProposal(db, { conceptProposalId: 'concept', userId: 'owner', file: { mimetype: 'application/pdf', buffer: Buffer.from('%PDF-test') } });
+  const result = await submitDetailedProposal(db, { conceptProposalId: 'concept', userId: 'owner', file: { mimetype: 'application/pdf', buffer: Buffer.from('%PDF-test') }, anonymityAttested: 'true' });
   assert.equal(steps.length, 0);
   assert.equal(result.preReviewStage, 'AWAITING_AIHR');
   assert.equal(result.technicalReviewReady, false);
   assert.equal(writes.find((w) => w.method === 'update').payload.status, 'PENDING_ASSIGNMENT');
+  assert.ok(Number.isFinite(Date.parse(writes.find((w) => w.method === 'update').payload.anonymity_attested_at)), 'the attestation is stamped on the proposal');
   await assert.rejects(assignEvaluator(db, { proposalId: 'detail', evaluatorId: 'evaluator', actorId: 'head' }), /AIHR clearance/);
 });
 
 test('detailed upload still rejects a different owner, failed screening, and closed AIHR results', async () => {
   for (const over of [{ proponent_id: 'someone-else' }, { screening: { decision: 'FAIL' } }, { aihr: { verdict: 'FAIL' } }, { en_banc: { outcome: 'NOT_APPROVED' } }]) {
     const db = scriptedDb([{ table: 'concept_proposals', result: { data: { proponent_id: 'owner', screening: { decision: 'PASS' }, ...over } } }], []);
-    await assert.rejects(submitDetailedProposal(db, { conceptProposalId: 'concept', userId: 'owner', file: {} }), (error) => [404, 409].includes(error.status));
+    await assert.rejects(submitDetailedProposal(db, { conceptProposalId: 'concept', userId: 'owner', file: {}, anonymityAttested: 'true' }), (error) => [404, 409].includes(error.status));
   }
 });
 

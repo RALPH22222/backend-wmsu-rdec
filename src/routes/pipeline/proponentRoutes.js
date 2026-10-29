@@ -84,7 +84,7 @@ router.post('/proposals', ...proponentOnly, uploadDetailedProposal, async (req, 
   try {
     const conceptProposalId = req.body?.conceptProposalId;
     if (typeof conceptProposalId !== 'string' || !uuid.test(conceptProposalId)) return res.status(400).json({ success: false, message: 'Invalid concept proposal ID.' });
-    const proposal = await actions.submitDetailedProposal(req.db, { conceptProposalId, userId: req.user.id, file: req.files?.detailed_file?.[0] });
+    const proposal = await actions.submitDetailedProposal(req.db, { conceptProposalId, userId: req.user.id, file: req.files?.detailed_file?.[0], anonymityAttested: req.body?.anonymity_attested });
     res.status(201).json({ success: true, data: await refreshDocumentUrls(req.db, proposal) });
   } catch (error) { next(error); }
 });
@@ -92,7 +92,7 @@ router.post('/proposals', ...proponentOnly, uploadDetailedProposal, async (req, 
 router.post('/proposals/:id/revisions', ...proponentOnly, uploadRevision, async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid proposal ID.' });
-    const proposal = await actions.uploadRevision(req.db, { proposalId: req.params.id, userId: req.user.id, files: req.files || {}, notes: req.body?.notes, historyDraft: req.body?.revision_history_draft, historyReviewed: req.body?.history_reviewed });
+    const proposal = await actions.uploadRevision(req.db, { proposalId: req.params.id, userId: req.user.id, files: req.files || {}, notes: req.body?.notes, historyDraft: req.body?.revision_history_draft, historyReviewed: req.body?.history_reviewed, anonymityAttested: req.body?.anonymity_attested });
     res.status(201).json({ success: true, data: await refreshDocumentUrls(req.db, proposal) });
   } catch (error) { next(error); }
 });

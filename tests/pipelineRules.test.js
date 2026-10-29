@@ -32,6 +32,36 @@ test('canAssignEvaluator checks rules in order with reason text', () => {
   assert.deepEqual(rules.canAssignEvaluator({ proposal: proposal({ manuscriptSubmitted: true }), reviews: [], candidate: evaluator() }), { ok: true });
 });
 
+test('canAssignEvaluator refuses the third seat until RPDU recorded the manuscript anonymity check', () => {
+  const two = [{ evaluatorId: 'a' }, { evaluatorId: 'b' }];
+  const unchecked = rules.canAssignEvaluator({ proposal: proposal(), reviews: two, candidate: evaluator() });
+  assert.equal(unchecked.ok, false);
+  assert.equal(unchecked.reason, rules.ANONYMITY_GATE_REASON);
+  assert.equal(rules.canAssignEvaluator({ proposal: proposal({ anonymityChecked: false }), reviews: two, candidate: evaluator() }).reason, rules.ANONYMITY_GATE_REASON);
+  assert.deepEqual(rules.canAssignEvaluator({ proposal: proposal({ anonymityChecked: true }), reviews: two, candidate: evaluator() }), { ok: true });
+  // The first two seats never wait on the check, so RPDU can line up the panel while the file is read.
+  assert.deepEqual(rules.canAssignEvaluator({ proposal: proposal(), reviews: [], candidate: evaluator() }), { ok: true });
+  assert.deepEqual(rules.canAssignEvaluator({ proposal: proposal(), reviews: [{ evaluatorId: 'a' }], candidate: evaluator() }), { ok: true });
+  // Proposal-level refusals keep precedence over the gate; candidate refusals still surface once the gate passes.
+  assert.equal(rules.canAssignEvaluator({ proposal: proposal({ status: 'APPROVED' }), reviews: two, candidate: evaluator() }).reason, 'Assignment is closed');
+  assert.equal(rules.canAssignEvaluator({ proposal: proposal({ manuscriptSubmitted: false }), reviews: two, candidate: evaluator() }).reason, 'The detailed proposal has not been submitted yet');
+  assert.equal(rules.canAssignEvaluator({ proposal: proposal({ anonymityChecked: true }), reviews: two, candidate: evaluator({ id: 'a' }) }).reason, 'Already assigned to this proposal');
+  assert.equal(rules.canAssignEvaluator({ proposal: proposal({ anonymityChecked: true }), reviews: [...two, { evaluatorId: 'c' }], candidate: evaluator() }).reason, 'Maximum of 3 evaluators already assigned');
+});
+
+test('canCheckAnonymity needs a manuscript and an open proposal; the attestation must be the literal true', () => {
+  assert.deepEqual(rules.canCheckAnonymity({ status: 'PENDING_ASSIGNMENT', manuscriptSubmitted: true }), { ok: true });
+  assert.deepEqual(rules.canCheckAnonymity({ status: 'UNDER_REVIEW', manuscriptSubmitted: true }), { ok: true });
+  assert.deepEqual(rules.canCheckAnonymity({ status: 'APPROVED', manuscriptSubmitted: true }), { ok: true });
+  assert.equal(rules.canCheckAnonymity({ status: 'PENDING_ASSIGNMENT', manuscriptSubmitted: false }).reason, 'The detailed proposal has not been submitted yet');
+  assert.equal(rules.canCheckAnonymity({ status: 'REJECTED', manuscriptSubmitted: true }).reason, 'The anonymity check is locked once the proposal is closed');
+  assert.equal(rules.canCheckAnonymity({ status: 'FORWARDED_TO_REO', manuscriptSubmitted: true }).reason, 'The anonymity check is locked once the proposal is closed');
+  assert.equal(rules.isAnonymityAttested('true'), true);
+  assert.equal(rules.isAnonymityAttested(true), true);
+  for (const value of ['false', 'TRUE', '1', 'on', '', undefined, null, 0, 1, {}]) assert.equal(rules.isAnonymityAttested(value), false, String(value));
+  assert.match(rules.ANONYMITY_ATTESTATION_LABEL, /no proponent names, college, or acknowledgements/);
+});
+
 test('canAssignEvaluator warns on same department without blocking', () => {
   const result = rules.canAssignEvaluator({ proposal: proposal(), reviews: [], candidate: evaluator({ departmentId: 3 }) });
   assert.equal(result.ok, true);

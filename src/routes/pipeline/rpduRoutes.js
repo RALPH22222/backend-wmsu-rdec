@@ -97,6 +97,15 @@ router.put('/proposals/:id/revisions/:revisionId/check', requireRpduHead, async 
   } catch (error) { next(error); }
 });
 
+router.put('/proposals/:id/anonymity', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    if (typeof req.body?.checked !== 'boolean') return res.status(400).json({ success: false, message: '`checked` must be true or false.' });
+    const proposal = await actions.checkAnonymity(req.db, { proposalId: req.params.id, actorId: req.user.id, checked: req.body.checked });
+    res.json({ success: true, data: await proposalData(req, proposal) });
+  } catch (error) { next(error); }
+});
+
 router.post('/proposals/:id/forward', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');

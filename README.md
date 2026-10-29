@@ -131,6 +131,7 @@ Technical evaluation pipeline for detailed proposals. Every route requires a Sup
 | `GET` | `/api/pipeline/evaluators` | RPDU, ADMIN | Evaluators available for assignment |
 | `POST` | `/api/pipeline/proposals/:id/reviews` | RPDU, ADMIN | Assigns an evaluator (`{ evaluatorId }`); at most 3 per proposal |
 | `DELETE` | `/api/pipeline/reviews/:reviewId` | RPDU, ADMIN | Removes an evaluator who has not yet submitted |
+| `PUT` | `/api/pipeline/proposals/:id/anonymity` | RPDU, ADMIN | Records or clears RPDU's manuscript anonymity check (`{ checked }`); the third evaluator cannot be assigned until it is recorded |
 | `PUT` | `/api/pipeline/proposals/:id/revisions/:revisionId/check` | RPDU, ADMIN | Records or clears the cross-check of a revision against its action sheet (`{ checked, note? }`); locked once the proposal is rejected or forwarded |
 | `POST` | `/api/pipeline/proposals/:id/forward` | RPDU, ADMIN | Forwards an approved proposal to the Research Ethics Office once every gateway item passes (409 with `items` otherwise) |
 | `PUT` | `/api/pipeline/proposals/:id/action-sheets/:round` | RPDU, ADMIN | Builds or rebuilds the consolidated Proposal Action Sheet (WMSU-RPDU-FR-007.00) for the round (`{ points: { [pointId]: string }, otherComments }`); generates and stores the .docx; only while a revision is requested for that round |
@@ -140,8 +141,8 @@ Technical evaluation pipeline for detailed proposals. Every route requires a Sup
 | `POST` | `/api/pipeline/my-reviews/:reviewId/submissions` | EVALUATOR | Submits the evaluation for the current round (multipart: `assessment_file`, `action_sheet_file`); requires an accepted invitation |
 | `POST` | `/api/pipeline/my-reviews/:reviewId/response` | EVALUATOR | Accepts (`{ accept: true, declaration: true }`) or declines (`{ accept: false, reason, note? }`, reason `CONFLICT_OF_INTEREST`, `UNAVAILABLE`, `OUTSIDE_EXPERTISE` or `OTHER`) the invitation; a decline frees the seat and returns `{ declined: true }` |
 | `GET` | `/api/pipeline/my-proposals` | PROPONENT | The caller's detailed proposals plus concepts eligible for a detailed submission and concepts still pending the AIHR / en banc |
-| `POST` | `/api/pipeline/proposals` | PROPONENT | Submits a detailed proposal for a passed concept (multipart: `conceptProposalId`, `detailed_file`) |
-| `POST` | `/api/pipeline/proposals/:id/revisions` | PROPONENT | Uploads a revision while revision is requested (multipart: `revised_file`, `action_sheet_file`, `revision_history_file`, optional `notes`) |
+| `POST` | `/api/pipeline/proposals` | PROPONENT | Submits a detailed proposal for a passed concept (multipart: `conceptProposalId`, `detailed_file`, `anonymity_attested` = `true`) |
+| `POST` | `/api/pipeline/proposals/:id/revisions` | PROPONENT | Uploads a revision while revision is requested (multipart: `revised_file`, `action_sheet_file`, `revision_history_file`, `anonymity_attested` = `true`, optional `notes`) |
 | `POST` | `/api/pipeline/my-proposals/:id/clarifications` | PROPONENT | Asks RPDU a question in the round's clarification thread (`{ round, body }`, up to 2,000 characters); only while a revision is requested for that round |
 
 Schema changes behind these routes are logged in [`docs/schema-additions-2026-10-12.md`](docs/schema-additions-2026-10-12.md).

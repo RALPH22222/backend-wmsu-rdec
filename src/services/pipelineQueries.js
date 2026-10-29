@@ -14,12 +14,14 @@ const EN_BANC_NOTICE_CODE = CODES.enBanc || 'EN_BANC_NOTICE';
 
 const GRAPH_SELECT = `
   id, concept_proposal_id, proponent_id, detailed_file_url, submitted_at, updated_at, status, current_round, funding_classification,
+  anonymity_attested_at, anonymity_checked_by, anonymity_checked_at,
+  anonymity_checker:users!detailed_proposals_anonymity_checked_by_fkey(first_name, middle_name, last_name, suffix),
   concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, screening:preliminary_screenings(decision), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), letters:official_letters(id, template_code, reviewIds:template_variables->reviewIds)),
   proponent:users!detailed_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
   reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, accepted_at, created_at, updated_at,
     evaluator:users!technical_reviews_evaluator_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
     submissions:technical_review_submissions(id, round, checklist, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at)),
-  revisions:proposal_revisions(id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, proponent_notes, submitted_at, checked_by, checked_at, check_note,
+  revisions:proposal_revisions(id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, proponent_notes, submitted_at, anonymity_attested_at, checked_by, checked_at, check_note,
     checker:users!proposal_revisions_checked_by_fkey(first_name, middle_name, last_name, suffix)),
   clearance:technical_clearances(id, issued_at),
   declines:technical_review_declines(id, evaluator_id, reason, note, declined_at,
@@ -140,6 +142,15 @@ const openRoundFacts = (row) => ({ status: row.status, round: row.current_round,
 
 const historyOf = (row) => many(row.history).slice().sort((a, b) => Date.parse(a.changed_at) - Date.parse(b.changed_at));
 
+// The attestation that covers the manuscript the panel reads now: the latest one across the original submission and every revision.
+const latestAttestationOf = (row) => [row.anonymity_attested_at, ...many(row.revisions).map((r) => r.anonymity_attested_at)]
+  .filter((at) => at && Number.isFinite(Date.parse(at))).sort((a, b) => Date.parse(a) - Date.parse(b)).pop() || null;
+
+// RPDU sees who checked; the proponent sees only their own attestation; evaluators (toBlindReview) see nothing of it.
+const anonymityOf = (row, withCheck) => (withCheck
+  ? { attestedAt: latestAttestationOf(row), checkedAt: row.anonymity_checked_at || null, checkedBy: row.anonymity_checked_at ? (fullName(one(row.anonymity_checker)) || null) : null }
+  : { attestedAt: latestAttestationOf(row) });
+
 const manuscriptUrlOf = (row) => (rules.isPlaceholderUrl(row.detailed_file_url, process.env.SUPABASE_URL) ? null : row.detailed_file_url);
 
 const technicalReviewReady = (row) => {
@@ -184,6 +195,7 @@ const toRpduProposal = (row) => {
     conceptProposalId: row.concept_proposal_id, updatedAt: row.updated_at,
     proponent: { id: row.proponent_id, name: fullName(one(row.proponent)) || 'Unknown proponent', department: departmentOf(one(row.proponent)) },
     panel,
+    anonymity: anonymityOf(row, true),
     revisions,
     clearance: clearance ? { issuedAt: clearance.issued_at } : null,
     gateway: rules.canForwardToReo({ status: row.status, currentRound: row.current_round, reviews: panel, revisions: revisions.map((r) => ({ checkedAt: r.check?.checkedAt || null })), hasClearance: Boolean(clearance) }),
@@ -234,6 +246,7 @@ const toProponentProposal = (row) => {
   return {
     ...base(row),
     canUploadRevision: rules.canUploadRevision(row.status).ok,
+    anonymity: anonymityOf(row, false),
     revisions: revisionsOf(row),
     feedback: rounds.map((round) => ({
       round,

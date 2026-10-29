@@ -149,11 +149,12 @@ const uploadFiles = () => ({ revised_file: [{ buffer: Buffer.from('%PDF manuscri
 test('final upload regenerates reviewed compiler history with authoritative saved timestamp and saves its remarks', async () => {
   const { uploadRevision } = require('../src/services/pipelineActions');
   const f = await actionFixture();
-  await uploadRevision(f, { proposalId: f.row.id, userId: 'owner', files: uploadFiles(), notes: 'Old UI notes', historyDraft: JSON.stringify(draft()), historyReviewed: 'true' });
+  await uploadRevision(f, { proposalId: f.row.id, userId: 'owner', files: uploadFiles(), notes: 'Old UI notes', historyDraft: JSON.stringify(draft()), historyReviewed: 'true', anonymityAttested: 'true' });
   const saved = f.writes.find((write) => write.table === 'proposal_revisions').value;
   const history = f.uploads.find((upload) => upload.path.includes('revision-history-3'));
   assert.equal(saved.revision_number, 3);
   assert.equal(saved.proponent_notes, draft().currentRemarks);
+  assert.equal(saved.anonymity_attested_at, saved.submitted_at, 'the revision carries the attestation');
   assert.ok(Number.isFinite(Date.parse(saved.submitted_at)));
   const xml = await xmlOf(history.buffer);
   assert.match(xml, new RegExp(dateInManila(saved.submitted_at)));
@@ -165,17 +166,17 @@ test('final upload regenerates reviewed compiler history with authoritative save
 test('manual history remains supported; unreviewed, stale, wrong-owner and ambiguous drafts upload nothing', async () => {
   const { uploadRevision } = require('../src/services/pipelineActions');
   for (const overrides of [
-    { historyReviewed: 'false' }, { historyDraft: { ...draft(), expectedRevisionNumber: 2 } }, { userId: 'other' },
+    { historyReviewed: 'false' }, { historyDraft: { ...draft(), expectedRevisionNumber: 2 } }, { userId: 'other' }, { anonymityAttested: undefined }, { anonymityAttested: 'false' },
     { files: { ...uploadFiles(), revision_history_file: [{ buffer: Buffer.from('%PDF manual history'), mimetype: 'application/pdf' }] } },
   ]) {
     const f = await actionFixture();
-    await assert.rejects(uploadRevision(f, { proposalId: f.row.id, userId: 'owner', files: uploadFiles(), historyDraft: draft(), historyReviewed: 'true', ...overrides }), (error) => [400, 404, 409].includes(error.status));
+    await assert.rejects(uploadRevision(f, { proposalId: f.row.id, userId: 'owner', files: uploadFiles(), historyDraft: draft(), historyReviewed: 'true', anonymityAttested: 'true', ...overrides }), (error) => [400, 404, 409].includes(error.status));
     assert.equal(f.uploads.length, 0);
     assert.equal(f.writes.length, 0);
   }
   const manual = await actionFixture();
   const files = { ...uploadFiles(), revision_history_file: [{ buffer: Buffer.from('%PDF manual history'), mimetype: 'application/pdf' }] };
-  await uploadRevision(manual, { proposalId: manual.row.id, userId: 'owner', files, notes: 'Manual remarks' });
+  await uploadRevision(manual, { proposalId: manual.row.id, userId: 'owner', files, notes: 'Manual remarks', anonymityAttested: 'true' });
   assert.equal(manual.downloads.length, 0);
   assert.equal(manual.uploads.length, 3);
   assert.equal(manual.writes.find((write) => write.table === 'proposal_revisions').value.proponent_notes, 'Manual remarks');
@@ -184,7 +185,7 @@ test('manual history remains supported; unreviewed, stale, wrong-owner and ambig
 test('concurrent status change still rejects final upload and removes its uncommitted revision row', async () => {
   const { uploadRevision } = require('../src/services/pipelineActions');
   const f = await actionFixture({ conflict: true });
-  await assert.rejects(uploadRevision(f, { proposalId: f.row.id, userId: 'owner', files: uploadFiles(), historyDraft: draft(), historyReviewed: 'true' }), { status: 409 });
+  await assert.rejects(uploadRevision(f, { proposalId: f.row.id, userId: 'owner', files: uploadFiles(), historyDraft: draft(), historyReviewed: 'true', anonymityAttested: 'true' }), { status: 409 });
   assert.equal(f.row.revisions.length, 2);
 });
 

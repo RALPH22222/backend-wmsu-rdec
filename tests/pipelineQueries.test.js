@@ -9,6 +9,8 @@ const row = () => ({
   id: 'cf1090fd-2e6d-463d-97e7-0e2821f3ea67', concept_proposal_id: 'c-1', proponent_id: 'Ana-id',
   detailed_file_url: 'https://x/manuscript.pdf', submitted_at: '2026-10-08T13:23:33Z', updated_at: '2026-10-09T00:00:00Z',
   status: 'UNDER_REVIEW', current_round: 2,
+  anonymity_attested_at: '2026-10-08T13:23:33Z', anonymity_checked_by: 'Rp-id', anonymity_checked_at: '2026-10-08T15:00:00Z',
+  anonymity_checker: { first_name: 'Rhea', middle_name: null, last_name: 'Po', suffix: null },
   concept: { id: 'c-1', title: 'Smart Flood Monitoring', letters: [{ id: 'let-1', template_code: 'WMSU-RPDU-LET-003.00', reviewIds: ['r-b'] }] },
   proponent: person('Ana', 'Cruz', 'CCS'),
   reviews: [
@@ -16,7 +18,7 @@ const row = () => ({
     { id: 'r-a', evaluator_id: 'Amy-id', status: 'APPROVED', assessment_file_url: 'https://x/a.pdf', action_sheet_url: 'https://x/as.pdf', accepted_at: '2026-10-09T00:00:01Z', created_at: '2026-10-09T00:00:01Z', updated_at: '2026-10-10T00:00:00Z', evaluator: person('Amy', 'Tan', 'CCS'), submissions: [submission(1, 'APPROVAL'), submission(2, 'APPROVAL', null)] },
     { id: 'r-c', evaluator_id: 'Cid-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, accepted_at: '2026-10-09T00:00:03Z', created_at: '2026-10-09T00:00:03Z', updated_at: '2026-10-09T00:00:03Z', evaluator: person('Cid', 'Reyes', 'CAS'), submissions: [submission(1, 'MAJOR_MODIFICATIONS')] },
   ],
-  revisions: [{ id: 'v-1', revision_number: 1, revised_file_url: 'https://x/rev1.pdf', revision_history_file_url: 'https://x/hist1.pdf', proponent_notes: 'Addressed sampling.', submitted_at: '2026-10-09T12:00:00Z',
+  revisions: [{ id: 'v-1', revision_number: 1, revised_file_url: 'https://x/rev1.pdf', revision_history_file_url: 'https://x/hist1.pdf', proponent_notes: 'Addressed sampling.', submitted_at: '2026-10-09T12:00:00Z', anonymity_attested_at: '2026-10-09T12:00:00Z',
     action_sheet_file_url: 'https://x/sheet1.pdf', checked_by: 'Rp-id', checked_at: '2026-10-10T08:00:00Z', check_note: 'All points answered.',
     checker: { first_name: 'Rhea', middle_name: null, last_name: 'Po', suffix: null } }],
   clearance: [],
@@ -56,7 +58,7 @@ test('toBlindReview strips every identity field and marks canSubmit', () => {
   assert.equal(out.canSubmit, true, 'UNDER_REVIEW and no round-2 submission');
   assert.equal(toBlindReview(row(), 'r-a').canSubmit, false, 'already submitted round 2');
   const json = JSON.stringify(out);
-  for (const banned of ['Ana', 'Cruz', 'proponent', 'concept', 'Amy', 'Cid', 'CCS', 'evaluator_id', 'changed_by', 'letters', 'LET-003', 'Rhea', 'checker']) {
+  for (const banned of ['Ana', 'Cruz', 'proponent', 'concept', 'Amy', 'Cid', 'CCS', 'evaluator_id', 'changed_by', 'letters', 'LET-003', 'Rhea', 'checker', 'anonymity', 'attested']) {
     assert.equal(json.includes(banned), false, `blind review leaked "${banned}"`);
   }
   assert.equal(out.submissions.length, 1);
@@ -79,6 +81,21 @@ test('toProponentProposal releases only closed rounds, labelled by seat', () => 
   }
   assert.equal(out.history[0].actorRole, 'You');
   assert.equal(out.history[1].actorRole, 'RPDU');
+});
+
+test('anonymity record: RPDU sees the checker, the proponent only the latest attestation, evaluators nothing', () => {
+  const rpdu = toRpduProposal(row());
+  assert.deepEqual(rpdu.anonymity, { attestedAt: '2026-10-09T12:00:00Z', checkedAt: '2026-10-08T15:00:00Z', checkedBy: 'Rhea Po' }, 'the latest attestation is the revision\'s');
+  const proponent = toProponentProposal(row());
+  assert.deepEqual(proponent.anonymity, { attestedAt: '2026-10-09T12:00:00Z' });
+  assert.equal('anonymity' in toBlindReview(row(), 'r-b'), false);
+  assert.equal('anonymityAttestedAt' in toBlindReview(row(), 'r-b').revisions[0], false);
+
+  const unchecked = { ...row(), anonymity_checked_by: null, anonymity_checked_at: null, anonymity_checker: null, anonymity_attested_at: null, revisions: [] };
+  assert.deepEqual(toRpduProposal(unchecked).anonymity, { attestedAt: null, checkedAt: null, checkedBy: null }, 'legacy rows: nothing on file');
+  assert.deepEqual(toProponentProposal(unchecked).anonymity, { attestedAt: null });
+  const originalOnly = { ...unchecked, anonymity_attested_at: '2026-10-08T13:23:33Z', revisions: [{ ...row().revisions[0], anonymity_attested_at: null }] };
+  assert.equal(toRpduProposal(originalOnly).anonymity.attestedAt, '2026-10-08T13:23:33Z', 'an unattested legacy revision does not hide the original attestation');
 });
 
 test('toProponentProposal releases the current round once it is closed', () => {
