@@ -222,7 +222,7 @@ alter table public.users add constraint users_rpdu_head_role_check check (not is
 revoke update (is_rpdu_head) on public.users from public, anon, authenticated;
 ```
 
-**Why.** The manager's ruling as relayed on 2026-10-29: only the RPDU Head or an ADMIN may record the step 7.6 revision cross-check. This supersedes section 10. `requireRole.js` reads the flag into `req.isRpduHead`, `requireRpduHead` guards `PUT /pipeline/proposals/:id/revisions/:revisionId/check`, and `canCheckRevision` in the RPDU proposal payload drives the button. Step 7.1 (assignment) stays open to every RPDU user. Flag the Head with `update public.users set is_rpdu_head = true where email = '…';` (service role only; client updates are revoked).
+**Why.** The manager's ruling as relayed on 2026-10-29: only the RPDU Head or an ADMIN may record the step 7.6 revision cross-check. This supersedes section 10. `requireRole.js` reads the flag into `req.isRpduHead`, `requireRpduHead` guards `PUT /pipeline/proposals/:id/revisions/:revisionId/check`, and `canCheckRevision` in the RPDU proposal payload drives the button. Superseded by the steps 1-6 decision: final reviewer assignment and removal require RPDU Head or ADMIN. Flag the Head with `update public.users set is_rpdu_head = true where email = '…';` (service role only; client updates are revoked).
 
 ## 13. Manuscript anonymity gate (2026-10-29; applied live the same day)
 
@@ -244,3 +244,7 @@ alter table public.detailed_proposals add constraint detailed_proposals_anonymit
 Replaces the trigger body a teammate created in the dashboard (never tracked in a repo). Two rules changed: a `proposal_revisions` row is now optional (a proposal approved in round 1 has none), but when one exists it must still carry both files and match the preview snapshot; and only seats with `status = 'APPROVED'` count toward the three, instead of APPROVED or REVISION_REQUESTED. Everything else (issuer role, head confirmation, coordinator signatory, passed screening, snapshot match on the seats, the `technical_clearances` insert) is unchanged.
 
 **Why.** `canForwardToReo()` requires three Approval recommendations in the final round plus the certificate; with the old trigger a round-1 approval could never be certified ("The latest revised proposal and revision history must match the preview"), so it could never be forwarded, and a certificate could be issued while a seat still said Revision Requested. Apply by running the file in the Supabase SQL editor.
+
+## 15. RPDU steps 1-6 and merge guards (2026-10-29; applied)
+
+See `rpdu-steps-1-6-schema-review.md`, `sql/rpdu_steps_1_6.sql`, and `sql/rpdu_merge_guards.sql`. Both scripts were applied with explicit user approval. The third-seat anonymity check now runs under the same database row lock as assignment. Post-AIHR replacement requires a fresh attestation and clears the old manuscript check. Root `schema.sql` includes the catalog-verified merged columns and certificate definition.

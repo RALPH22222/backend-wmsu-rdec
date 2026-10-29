@@ -40,6 +40,8 @@ CREATE TABLE proposal_revisions(id uuid DEFAULT gen_random_uuid(),detailed_propo
 CREATE TABLE detailed_proposal_status_history(id uuid DEFAULT gen_random_uuid(),detailed_proposal_id uuid REFERENCES detailed_proposals(id),status text,round int,note text,changed_by uuid);
 `);
 run(fs.readFileSync(require('node:path').join(__dirname, '../sql/rpdu_steps_1_6.sql'), 'utf8'));
+run('ALTER TABLE detailed_proposals ADD COLUMN anonymity_attested_at timestamptz, ADD COLUMN anonymity_checked_at timestamptz, ADD COLUMN anonymity_checked_by uuid;');
+run(fs.readFileSync(require('node:path').join(__dirname, '../sql/rpdu_merge_guards.sql'), 'utf8'));
 run(snapshot.users.map((u) => `INSERT INTO users VALUES(${quote(u.id)},${quote(u.role)},${u.is_rpdu_head === true});`).join('\n'));
 const seed = () => run(`TRUNCATE concept_proposals,external_funding_requests CASCADE;
 INSERT INTO concept_proposals VALUES(${c},${owner},${quote(source.concept?.title || 'Research proposal')});
@@ -103,5 +105,16 @@ async function race(first, second, secondFails) {
   seed(); run(manuscript + pass);
   await race(`UPDATE detailed_proposals SET detailed_file_url=${other} WHERE id=${d};`, assignment, false);
   assert.equal(run(`SELECT detailed_file_url=${other} AND technical_started_at IS NOT NULL FROM detailed_proposals WHERE id=${d};`), 't');
-  console.log(`${checks} PostgreSQL checks passed, including four concurrent stage-start races. Local disposable database only.`);
+  seed(); run(manuscript + pass);
+  run(`UPDATE detailed_proposals SET anonymity_checked_at=now(),anonymity_checked_by=${actor},anonymity_attested_at=now() WHERE id=${d};`);
+  run(`UPDATE detailed_proposals SET detailed_file_url=${other} WHERE id=${d};`);
+  assert.equal(run(`SELECT anonymity_checked_at IS NULL AND anonymity_checked_by IS NULL AND anonymity_attested_at IS NULL FROM detailed_proposals WHERE id=${d};`), 't'); checks++;
+  run(assignment + assignment);
+  run(assignment, true); checks++;
+  await race(`UPDATE detailed_proposals SET anonymity_checked_at=now(),anonymity_checked_by=${actor} WHERE id=${d};`, assignment, false);
+  run(assignment, true); checks++;
+  seed(); run(manuscript + pass);
+  run(`UPDATE aihr_results SET remarks='Changed official outcome remarks' WHERE concept_proposal_id=${c};`);
+  run(`INSERT INTO official_letters(concept_proposal_id,recipient_id,template_code,template_variables) VALUES(${c},${owner},'AIHR_PASS_NOTICE','{"remarks":""}');`, true); checks++;
+  console.log(`${checks} PostgreSQL checks passed, including five concurrent stage/check races. Local disposable database only.`);
 })().catch((error) => { console.error(error.message); process.exitCode = 1; });

@@ -22,7 +22,9 @@ test('post-AIHR upload rejects nonowners and started reviews, and cleans only th
   await assert.rejects(updateAfterAihr(db, { proposalId: row.id, userId: 'owner', file }), { status: 409 });
   assert.equal(uploaded.length, 0);
   row.technical_started_at = null;
-  await assert.rejects(updateAfterAihr(db, { proposalId: row.id, userId: 'owner', file }), { status: 409 });
+  await assert.rejects(updateAfterAihr(db, { proposalId: row.id, userId: 'owner', file }), { status: 400 });
+  assert.equal(uploaded.length, 0);
+  await assert.rejects(updateAfterAihr(db, { proposalId: row.id, userId: 'owner', file, anonymityAttested: 'true' }), { status: 409 });
   assert.deepEqual(removed, uploaded);
   assert.equal(removed.length, 1);
   assert.ok(!removed.includes('original.pdf'));

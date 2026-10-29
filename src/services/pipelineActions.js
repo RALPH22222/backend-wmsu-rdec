@@ -315,14 +315,15 @@ const submitDetailedProposal = async (db, { conceptProposalId, userId, file, ano
   return queries.toProponentProposal(await mustLoad(db, proposalId));
 };
 
-const updateAfterAihr = async (db, { proposalId, userId, file }) => {
+const updateAfterAihr = async (db, { proposalId, userId, file, anonymityAttested }) => {
   const row = await mustLoad(db, proposalId);
   if (row.proponent_id !== userId) throw fail(404, 'Proposal not found.');
   if (!queries.canUpdateAfterAihr(row)) throw fail(409, 'An updated manuscript requires AIHR clearance and no technical-review activity.');
   if (!file) throw fail(400, 'Attach the updated manuscript.');
+  if (!rules.isAnonymityAttested(anonymityAttested)) throw fail(400, ATTESTATION_REQUIRED);
   const url = await storeProposalFile(db, row.id, 'post-aihr', file);
   const now = new Date().toISOString();
-  const { data, error } = await db.from('detailed_proposals').update({ detailed_file_url: url, submitted_at: now, updated_at: now })
+  const { data, error } = await db.from('detailed_proposals').update({ detailed_file_url: url, submitted_at: now, updated_at: now, anonymity_attested_at: now, anonymity_checked_at: null, anonymity_checked_by: null })
     .eq('id', row.id).eq('detailed_file_url', row.detailed_file_url).select('id');
   if (error || !data?.length) {
     await removeStoredFiles(db, [url]);
@@ -331,7 +332,6 @@ const updateAfterAihr = async (db, { proposalId, userId, file }) => {
   return queries.toProponentProposal(await mustLoad(db, row.id));
 };
 
-const uploadRevision = async (db, { proposalId, userId, files, notes, historyDraft, historyReviewed }) => {
 const uploadRevision = async (db, { proposalId, userId, files, notes, historyDraft, historyReviewed, anonymityAttested }) => {
   const row = await mustLoad(db, proposalId);
   if (row.proponent_id !== userId) throw fail(404, 'Detailed proposal not found.');
@@ -393,13 +393,17 @@ const checkRevision = async (db, { proposalId, revisionId, actorId, checked, not
 };
 
 /** RPDU confirms (or withdraws the confirmation) that the manuscript carries no identifying details; gates the third seat. */
-const checkAnonymity = async (db, { proposalId, actorId, checked }) => {
+const checkAnonymity = async (db, { proposalId, actorId, checked, expectedUpdatedAt }) => {
   const row = await mustLoad(db, proposalId);
+  if (expectedUpdatedAt !== (row.updated_at || null)) throw fail(409, 'The proposal changed. Refresh and inspect the current manuscript before checking anonymity.');
   const gate = rules.canCheckAnonymity({ status: row.status, manuscriptSubmitted: !rules.isPlaceholderUrl(row.detailed_file_url, process.env.SUPABASE_URL) });
   if (!gate.ok) throw fail(409, gate.reason);
   const now = new Date().toISOString();
   const patch = checked ? { anonymity_checked_by: actorId, anonymity_checked_at: now, updated_at: now } : { anonymity_checked_by: null, anonymity_checked_at: null, updated_at: now };
-  await write(db.from('detailed_proposals').update(patch).eq('id', row.id).select('id'), 'the anonymity check');
+  let update = db.from('detailed_proposals').update(patch).eq('id', row.id).eq('detailed_file_url', row.detailed_file_url).eq('status', row.status);
+  update = row.updated_at ? update.eq('updated_at', row.updated_at) : update.is('updated_at', null);
+  const saved = await write(update.select('id'), 'the anonymity check');
+  if (!saved?.length) throw fail(409, 'The manuscript or proposal changed. Refresh and inspect the current file before checking anonymity.');
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 

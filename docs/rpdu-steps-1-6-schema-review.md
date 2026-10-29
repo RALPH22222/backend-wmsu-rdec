@@ -1,11 +1,10 @@
 # RPDU steps 1–6 schema change review
 
-Prepared October 29, 2026 (Asia/Manila). **Not applied.**
+Prepared October 29, 2026 (Asia/Manila). **Applied with user authorization.**
 
-Apply only `sql/rpdu_steps_1_6.sql`, once, in one transaction. The root
+`sql/rpdu_steps_1_6.sql` was applied to project `pirqttlfwbdxgudobhzr` as migration `rpdu_steps_1_6`. The root
 `C:/Projects/SE/schema.sql` is a catalog reference, not a runnable migration.
-This follows the repository's existing reviewed SQL-script convention; it is not
-a Supabase CLI migration-history entry.
+The reviewed SQL source is tracked in this repository; Supabase recorded the application in migration history.
 
 ## Confirmed external route
 
@@ -72,14 +71,19 @@ does not deploy the application or send email.
 
 ## Verification
 
-Read-only catalog inspection confirmed the existing project
-`pirqttlfwbdxgudobhzr` matches the relevant local table columns. The change set has
-not been executed. After authorization/application, inspect columns, constraints,
-RLS, grants, triggers, and function definitions; run transaction/rollback checks
-using authorized test data for screening versus stage start and manuscript versus
-assignment. Verify failed writes preserve current files and decisions. Exercise
-Head/staff/proponent access through API tests and browser walkthroughs.
+The live catalog confirmed the columns, constraints, RLS, grants, functions and
+triggers after application. Root schema.sql was refreshed from those definitions.
+New objects deny anon/authenticated access and permit the backend service role.
+Read-only application queries succeeded against the live project.
 
-Application checks currently cover the independent consolidation and reviewer
-authority changes. They do not establish that these pending database functions
-have run successfully.
+The later team merge included already-applied anonymity columns and a revised
+certificate trigger. Their live definitions were inspected and added to schema.sql.
+After separate user approval, sql/rpdu_merge_guards.sql was applied as migration
+rpdu_merge_guards. It serializes the third-seat anonymity rule and panel cap,
+clears stale anonymity checks on manuscript replacement, and checks AIHR notice
+remarks/date against the current official outcome. It changes no historical rows.
+
+The exact SQL scripts passed 24 checks in a disposable PostgreSQL 17 database,
+including five concurrent stage/check cases. No test workflow was written into
+live proposal records. Application verification and limitations are documented
+in C:/Projects/SE/rpdu-steps-1-6-implementation.md.

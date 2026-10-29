@@ -80,7 +80,7 @@ router.post('/proposals', ...proponentOnly, uploadDetailedProposal, async (req, 
 router.post('/proposals/:id/post-aihr', ...proponentOnly, uploadDetailedProposal, async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid proposal ID.' });
-    const data = await actions.updateAfterAihr(req.db, { proposalId: req.params.id, userId: req.user.id, file: req.files?.detailed_file?.[0] });
+    const data = await actions.updateAfterAihr(req.db, { proposalId: req.params.id, userId: req.user.id, file: req.files?.detailed_file?.[0], anonymityAttested: req.body?.anonymity_attested });
     res.json({ success: true, data: await refreshDocumentUrls(req.db, data) });
   } catch (error) { next(error); }
 });

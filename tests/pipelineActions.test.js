@@ -58,7 +58,7 @@ test('checkAnonymity stamps the checker, undo clears both columns, and closed or
     const base = { id: 'p-1', status: 'PENDING_ASSIGNMENT', current_round: 1, proponent_id: 'prop-1', detailed_file_url: 'https://x/storage/v1/object/sign/proposals/m.pdf', reviews: [], revisions: [], history: [] };
     const run = async (row, checked) => {
       const db = fakeDb({ detailed_proposals: (call) => (has(call, 'update') ? { data: [{ id: 'p-1' }], error: null } : { data: row, error: null }) });
-      const result = await actions.checkAnonymity(db, { proposalId: 'p-1', actorId: 'rpdu-1', checked });
+      const result = await actions.checkAnonymity(db, { proposalId: 'p-1', actorId: 'rpdu-1', checked, expectedUpdatedAt: null });
       return { result, patch: callsOf(db, 'detailed_proposals', 'update')[0].ops.find(([op]) => op === 'update')[1] };
     };
     const marked = await run(base, true);
@@ -69,7 +69,7 @@ test('checkAnonymity stamps the checker, undo clears both columns, and closed or
     assert.deepEqual([undone.patch.anonymity_checked_by, undone.patch.anonymity_checked_at], [null, null]);
     for (const row of [{ ...base, status: 'REJECTED' }, { ...base, status: 'FORWARDED_TO_REO' }, { ...base, detailed_file_url: 'pending-upload' }]) {
       const db = fakeDb({ detailed_proposals: { data: row, error: null } });
-      await assert.rejects(actions.checkAnonymity(db, { proposalId: 'p-1', actorId: 'rpdu-1', checked: true }), { status: 409 });
+      await assert.rejects(actions.checkAnonymity(db, { proposalId: 'p-1', actorId: 'rpdu-1', checked: true, expectedUpdatedAt: null }), { status: 409 });
       assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0, 'nothing written');
     }
   } finally {
@@ -165,4 +165,19 @@ test('accept: the compare-and-set answers 404 when the seat was removed before t
 
 test('removeSeat is no longer exported', () => {
   assert.equal('removeSeat' in actions, false);
+});
+
+test('anonymity check rejects a stale screen and a manuscript replacement during save', async (t) => {
+  const previous = process.env.SUPABASE_URL;
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  t.after(() => { if (previous === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = previous; });
+  const row = { id: 'p-1', status: 'PENDING_ASSIGNMENT', updated_at: '2026-10-29T02:00:00Z', detailed_file_url: `${process.env.SUPABASE_URL}/storage/v1/object/sign/proposals/current.pdf` };
+  const db = fakeDb({ detailed_proposals: (call) => has(call, 'update') ? { data: [], error: null } : { data: row, error: null } });
+  const input = { proposalId: row.id, actorId: 'rpdu-1', checked: true };
+  await assert.rejects(actions.checkAnonymity(db, { ...input, expectedUpdatedAt: '2026-10-28T02:00:00Z' }), { status: 409 });
+  assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0);
+  await assert.rejects(actions.checkAnonymity(db, { ...input, expectedUpdatedAt: row.updated_at }), { status: 409 });
+  const [update] = callsOf(db, 'detailed_proposals', 'update');
+  assert.ok(update.ops.some(([op, key, value]) => op === 'eq' && key === 'detailed_file_url' && value === row.detailed_file_url));
+  assert.ok(update.ops.some(([op, key, value]) => op === 'eq' && key === 'updated_at' && value === row.updated_at));
 });
