@@ -213,3 +213,13 @@ alter table public.official_letters add constraint official_letters_template_cod
 ```
 
 **Why.** Flow 7.1 asks each invited technical reviewer to accept or decline (the Letter for Reviewer, WMSU-RPDU-LET-003.00, binds them to the double-blind protocol): `accepted_at` records acceptance and gates evaluation (`canSubmitReview`); a decline deletes the seat (so the panel count, blind labels, round resolution and the certificate trigger keep counting live seats only) and leaves a `technical_review_declines` row so RPDU sees who declined and why and the same evaluator cannot be re-assigned to that proposal (`canAssignEvaluator`). Flow 7.3's Proposal Action Sheet is now built by RPDU in the portal from the three evaluations and generated as a Word file (`proposal_action_sheets`, one per round; `points` holds RPDU's edited consolidation keyed by the assessment point ids in `src/services/pipelineRules.js`). Flow 7.4-7.5's clarifications before the revision upload are `revision_clarifications`, readable by the proponent and RPDU only and open while the proposal is `REVISION_REQUESTED` on that round. Flow 5.1's notice that a conditionally approved proposal qualified for implementation is issued automatically as an `official_letters` row with the internal template code `EN_BANC_NOTICE` (the QMSO masterlist has no code for the "Conditional Approval Letter"; replace the constant in `src/services/letterTemplates.js` and this check when the manager supplies one). Applied on 2026-10-16.
+
+## 12. `users.is_rpdu_head` re-added (2026-10-26, `sql/rpdu_head.sql`; confirmed 2026-10-29)
+
+```sql
+alter table public.users add column if not exists is_rpdu_head boolean not null default false;
+alter table public.users add constraint users_rpdu_head_role_check check (not is_rpdu_head or role = 'RPDU'::public.user_role);
+revoke update (is_rpdu_head) on public.users from public, anon, authenticated;
+```
+
+**Why.** The manager's ruling as relayed on 2026-10-29: only the RPDU Head or an ADMIN may record the step 7.6 revision cross-check. This supersedes section 10. `requireRole.js` reads the flag into `req.isRpduHead`, `requireRpduHead` guards `PUT /pipeline/proposals/:id/revisions/:revisionId/check`, and `canCheckRevision` in the RPDU proposal payload drives the button. Step 7.1 (assignment) stays open to every RPDU user. Flag the Head with `update public.users set is_rpdu_head = true where email = '…';` (service role only; client updates are revoked).
