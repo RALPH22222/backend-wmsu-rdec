@@ -72,7 +72,7 @@ const listEvaluators = async (db) => {
 const listMyReviewIds = async (db, userId) =>
   (await run(db.from('technical_reviews').select('id, detailed_proposal_id').eq('evaluator_id', userId), 'your reviews')) || [];
 
-const MY_CONCEPTS_SELECT = 'id, title, screening:preliminary_screenings!inner(decision, reviewed_at), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url), letters:official_letters(id, template_code, recipient_id, superseded_at)';
+const MY_CONCEPTS_SELECT = 'id, title, screening:preliminary_screenings!inner(decision, reviewed_at), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url, status, reviews:technical_reviews(id)), letters:official_letters(id, template_code, recipient_id, superseded_at)';
 
 /** The en banc notice letter addressed to the proponent (any recipient when `proponentId` is not given), or null. */
 const noticeLetterIdFor = (concept, proponentId) => many(concept.letters)
@@ -87,6 +87,8 @@ const splitConcepts = (concepts, proponentId = null) => {
     const facts = {
       screeningDecision: one(concept.screening)?.decision || null, verdict: one(concept.aihr)?.verdict || null, outcome: one(concept.en_banc)?.outcome || null,
       detailedSubmitted: Boolean(detail) && !rules.isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL),
+      // Same rule as aihrQueries.factsOf: once a panel exists or the status moved on, the concept is in technical review.
+      technicalStarted: Boolean(detail && (many(detail.reviews).length || (detail.status && detail.status !== 'PENDING_ASSIGNMENT'))),
     };
     const stage = aihrRules.stageFor(facts);
     const summary = { id: concept.id, title: concept.title, screenedAt: one(concept.screening)?.reviewed_at || null };
