@@ -13,6 +13,7 @@ const {
   validateRollCallInput,
   summarizeRollCall,
   validateMinutesInput,
+  validateMeetingDate,
 } = require('../../services/inceptionRosterMinutes');
 
 const router = express.Router();
@@ -456,6 +457,8 @@ const createMeetingHandler = async (req, res, next) => {
     if (!effectiveTitle || !effectiveTitle.trim()) throw fail(400, 'Project title is required.');
     if (!meetingTitle || !meetingTitle.trim()) throw fail(400, 'Meeting title is required.');
     if (!meetingDate || !meetingTime) throw fail(400, 'Meeting date and time are required.');
+    const dateCheck = validateMeetingDate(meetingDate);
+    if (!dateCheck.ok) throw fail(400, dateCheck.message);
     if (!venue || !venue.trim()) throw fail(400, 'Physical venue / room is required.');
 
     // Associate with detailed_proposal
@@ -608,6 +611,14 @@ const updateMeetingHandler = async (req, res, next) => {
 
     let meta = {};
     try { meta = JSON.parse(existing.special_order_file_url || '{}'); } catch { meta = {}; }
+
+    if (meetingDate) {
+      // An unchanged past date is allowed so an old meeting's other fields can still be edited.
+      const previousDate = meta.meetingDate
+        || (existing.inception_meeting_date ? String(existing.inception_meeting_date).split('T')[0] : null);
+      const dateCheck = validateMeetingDate(meetingDate, { previousDate });
+      if (!dateCheck.ok) throw fail(400, dateCheck.message);
+    }
 
     if (Array.isArray(projects) && projects.length > 0) {
       meta.projects = projects;

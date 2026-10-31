@@ -358,7 +358,36 @@ const validateMinutesInput = ({ file, minutesPdf, existingMinutesPdf, resolution
   };
 };
 
+const MANILA_DATE = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Manila',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Today's calendar date in Manila as YYYY-MM-DD. */
+const manilaToday = (now = new Date()) => MANILA_DATE.format(now);
+
+/**
+ * A meeting may be scheduled for today or later in Manila. When editing, an unchanged date that
+ * has already passed is accepted so the other fields of an old meeting can still be saved.
+ * Returns { ok: true } or { ok: false, message }.
+ */
+const validateMeetingDate = (meetingDate, { previousDate = null, now = new Date() } = {}) => {
+  const date = typeof meetingDate === 'string' ? meetingDate.trim().slice(0, 10) : '';
+  if (!ISO_DATE.test(date)) {
+    return { ok: false, message: 'Meeting date must be a valid date (YYYY-MM-DD).' };
+  }
+  if (date >= manilaToday(now)) return { ok: true };
+  const previous = typeof previousDate === 'string' ? previousDate.trim().slice(0, 10) : '';
+  if (previous && previous === date) return { ok: true };
+  return { ok: false, message: 'Choose today or a later date: the meeting date has already passed.' };
+};
+
 module.exports = {
+  manilaToday,
+  validateMeetingDate,
   ATTENDANCE_STATUSES,
   ALLOWED_MINUTES_EXTENSIONS,
   ALLOWED_MINUTES_MIMES,
