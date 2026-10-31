@@ -10,6 +10,24 @@ const DUPLICATE_TITLE_CODE = 'CONCEPT_PROPOSAL_TITLE_EXISTS';
 const DUPLICATE_TITLE_MESSAGE = 'A concept proposal with this title already exists. Please use a different title.';
 const TITLE_UNIQUE_INDEX = 'concept_proposals_title_unique';
 const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15MB
+const ALLOWED_DOCUMENT_MIMES = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+};
+const isValidProposalDocument = (file) => {
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  const expectedMime = ALLOWED_DOCUMENT_MIMES[ext];
+  if (!expectedMime) return false;
+  if (!file.mimetype || file.mimetype === 'application/octet-stream') {
+    file.mimetype = expectedMime;
+  }
+  if (file.mimetype !== expectedMime) return false;
+  if (ext === '.pdf') {
+    return file.buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+  }
+  return true;
+};
 const screeningSelection = (role) => ['ADMIN', 'RPDU'].includes(role)
   ? 'decision, rejection_reason, reviewed_at, reviewed_by, reviewer:users!preliminary_screenings_reviewed_by_fkey(first_name, middle_name, last_name, suffix)'
   : 'decision, rejection_reason, reviewed_at';
@@ -224,9 +242,7 @@ const submitConceptProposal = async (req, res, next) => {
     if (!conceptFile || !endorsementFile) return res.status(400).json({ success: false, message: 'Upload the concept proposal and endorsement form.' });
     for (const file of [conceptFile, memoFile, endorsementFile].filter(Boolean)) {
       if (!Buffer.isBuffer(file.buffer) || !file.buffer.length || file.size > MAX_FILE_SIZE || file.buffer.length > MAX_FILE_SIZE) return res.status(400).json({ success: false, message: 'Each document must contain data and be 15 MB or smaller.' });
-    }
-    for (const file of [memoFile, endorsementFile].filter(Boolean)) {
-      if (path.extname(file.originalname).toLowerCase() !== '.pdf' || file.mimetype !== 'application/pdf' || file.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') return res.status(400).json({ success: false, message: 'The college memo and endorsement form must be genuine PDF documents.' });
+      if (!isValidProposalDocument(file)) return res.status(400).json({ success: false, message: 'Uploaded documents must be valid PDF (.pdf) or Word (.doc, .docx) files.' });
     }
     const proposalId = randomUUID();
     uploaded.push(await storeConceptFile(supabase.admin, proposalId, 'concept', conceptFile));

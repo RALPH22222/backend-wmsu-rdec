@@ -6,6 +6,8 @@ const supabase = { admin: null };
 require.cache[configPath] = { id: configPath, filename: configPath, loaded: true, exports: supabase };
 process.env.SUPABASE_URL = 'https://example.supabase.co';
 const pdf = { originalname: 'document.pdf', mimetype: 'application/pdf', buffer: Buffer.from('%PDF-test'), size: 9 };
+const doc = { originalname: 'document.doc', mimetype: 'application/msword', buffer: Buffer.from('Word doc content'), size: 16 };
+const docx = { originalname: 'document.docx', mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from('PK\x03\x04docx content'), size: 16 };
 const { submitConceptProposal } = require('../src/controllers/proponent/conceptProposalController');
 
 const runSubmission = async (overrides = {}, closeBeforeInsert = false) => {
@@ -86,11 +88,12 @@ test('wrong call and a window closing before insert still reject submission', as
   assert.deepEqual(closedCall.removed, closedCall.uploads);
 });
 
-test('missing, duplicate, oversized and non-PDF endorsements upload nothing', async () => {
+test('missing, duplicate, oversized and invalid documents upload nothing', async () => {
   const valid = { concept_paper_file: [pdf], college_memo_file: [pdf], endorsement_file: [pdf] };
   for (const files of [
     { ...valid, concept_paper_file: [] }, { ...valid, endorsement_file: [] },
     { ...valid, endorsementFile: [pdf] },
+    { ...valid, concept_paper_file: [{ originalname: 'notes.txt', mimetype: 'text/plain', buffer: Buffer.from('text'), size: 4 }] },
     { ...valid, endorsement_file: [{ ...pdf, buffer: Buffer.from('not pdf') }] },
     { ...valid, endorsement_file: [{ ...pdf, size: 15728641 }] },
     { ...valid, college_memo_file: [{ ...pdf, buffer: Buffer.from('not pdf') }] },
@@ -100,6 +103,18 @@ test('missing, duplicate, oversized and non-PDF endorsements upload nothing', as
     assert.equal(result.res.statusCode, 400);
     assert.equal(result.uploads.length, 0);
     assert.equal(result.writes.length, 0);
+  }
+});
+
+test('concept proposal and endorsement fields accept PDF, DOC, and DOCX files', async () => {
+  for (const files of [
+    { concept_paper_file: [doc], endorsement_file: [docx] },
+    { concept_paper_file: [docx], endorsement_file: [doc] },
+  ]) {
+    const { res, writes, uploads } = await runSubmission({ files });
+    assert.equal(res.statusCode, 201);
+    assert.equal(writes.length, 1);
+    assert.equal(uploads.length, 2);
   }
 });
 

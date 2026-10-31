@@ -12,26 +12,25 @@ if (!fs.existsSync(uploadDir)) {
 const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15MB in bytes
 
 // Allowed document MIME types and extensions
-const ALLOWED_MIME_TYPES = [
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-];
-const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx'];
+const MIME_BY_EXTENSION = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+};
+const ALLOWED_MIME_TYPES = Object.values(MIME_BY_EXTENSION);
+const ALLOWED_EXTENSIONS = Object.keys(MIME_BY_EXTENSION);
 
 // Configure memory storage so files can be uploaded to Supabase Storage or saved locally
 const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
-  const ext = path.extname(file.originalname).toLowerCase();
-  if (['endorsement_file', 'endorsementFile', 'college_memo_file', 'collegeMemoFile'].includes(file.fieldname)) {
-    if (ext !== '.pdf' || file.mimetype !== 'application/pdf') {
-      return cb(Object.assign(new Error('The Dean Endorsement Form must be uploaded as a PDF file.'), { code: 'INVALID_FILE_TYPE' }), false);
-    }
-    return cb(null, true);
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  const expectedMime = MIME_BY_EXTENSION[ext];
+  if (expectedMime && (!file.mimetype || file.mimetype === 'application/octet-stream')) {
+    file.mimetype = expectedMime;
   }
   const isAllowedExt = ALLOWED_EXTENSIONS.includes(ext);
-  const isAllowedMime = ALLOWED_MIME_TYPES.includes(file.mimetype);
+  const isAllowedMime = ALLOWED_MIME_TYPES.includes(file.mimetype) && file.mimetype === expectedMime;
 
   if (isAllowedExt && isAllowedMime) {
     cb(null, true);
