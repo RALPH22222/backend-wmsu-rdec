@@ -270,6 +270,9 @@ const saveContractFile = async (file, folder = 'notarized-contracts') => {
 };
 
 // Handlers for Clearance & Contracts
+const hasUploadedNotarizedPdf = (url) =>
+  Boolean(url && typeof url === 'string' && !url.trim().startsWith('<'));
+
 const getContractsHandler = async (req, res, next) => {
   try {
     const db = client();
@@ -334,8 +337,16 @@ const getContractsHandler = async (req, res, next) => {
           contract: contract ? {
             id: contract.id,
             contractFileUrl: contract.contract_file_url,
+            hasNotarizedFile: hasUploadedNotarizedPdf(contract.contract_file_url),
             isNotarized: Boolean(contract.is_notarized),
-            submittedAt: contract.is_notarized ? contract.created_at : null,
+            notarizedStatus: contract.is_notarized
+              ? 'VERIFIED'
+              : hasUploadedNotarizedPdf(contract.contract_file_url)
+                ? 'PENDING_REVIEW'
+                : 'AWAITING_UPLOAD',
+            submittedAt: (contract.is_notarized || hasUploadedNotarizedPdf(contract.contract_file_url))
+              ? contract.created_at
+              : null,
           } : null,
         };
       })
@@ -518,7 +529,7 @@ const postSubmitNotarizedHandler = async (req, res, next) => {
     if (existingPsc) {
       const { data, error: pscErr } = await db.from('professional_service_contracts').update({
         contract_file_url: fileUrl,
-        is_notarized: true,
+        is_notarized: false,
         prepared_by: req.user.id,
       }).eq('id', existingPsc.id).select('id,is_notarized,created_at,contract_file_url').single();
       if (pscErr) throw fail(503, `Could not update contract submission: ${pscErr.message}`);
@@ -527,7 +538,7 @@ const postSubmitNotarizedHandler = async (req, res, next) => {
       const { data, error: pscErr } = await db.from('professional_service_contracts').insert({
         detailed_proposal_id: detail.id,
         contract_file_url: fileUrl,
-        is_notarized: true,
+        is_notarized: false,
         prepared_by: req.user.id,
       }).select('id,is_notarized,created_at,contract_file_url').single();
       if (pscErr) throw fail(503, `Could not save contract submission: ${pscErr.message}`);
@@ -536,10 +547,12 @@ const postSubmitNotarizedHandler = async (req, res, next) => {
 
     res.status(201).json({
       success: true,
-      message: 'Notarized Professional Service Contract submitted successfully.',
+      message: 'Notarized Professional Service Contract submitted for RPDU review.',
       data: {
         id: pscRecord.id,
-        isNotarized: true,
+        hasNotarizedFile: true,
+        isNotarized: false,
+        notarizedStatus: 'PENDING_REVIEW',
         fileUrl: pscRecord.contract_file_url,
         submittedAt: pscRecord.created_at,
       },

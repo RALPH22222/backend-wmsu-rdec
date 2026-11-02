@@ -647,6 +647,9 @@ router.post('/issue', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+const hasUploadedNotarizedPdf = (url) =>
+  Boolean(url && typeof url === 'string' && !url.trim().startsWith('<'));
+
 router.get('/issued', async (req, res, next) => {
   try {
     const lettersPromise = rows(req.lettersDb.from('official_letters')
@@ -672,13 +675,17 @@ router.get('/issued', async (req, res, next) => {
       const concept = psc.detailed_proposals?.concept_proposals;
       const title = concept?.title || 'Institutional Research Project';
       const proponentName = (concept?.proponent_id && proponentMap.get(concept.proponent_id)) || 'Study Leader';
+      const hasNotarizedFile = hasUploadedNotarizedPdf(psc.contract_file_url);
+      const isNotarized = Boolean(psc.is_notarized);
       return {
         id: psc.id,
         concept_proposal_id: psc.detailed_proposals?.concept_proposal_id,
         template_code: CODES.contract,
         letter_date: psc.created_at ? psc.created_at.split('T')[0] : todayInManila(),
         issued_at: psc.created_at,
-        is_notarized: Boolean(psc.is_notarized),
+        is_notarized: isNotarized,
+        has_notarized_file: hasNotarizedFile,
+        notarized_status: isNotarized ? 'VERIFIED' : hasNotarizedFile ? 'PENDING_REVIEW' : 'AWAITING_UPLOAD',
         template_variables: {
           title,
           recipientName: proponentName,
@@ -715,12 +722,18 @@ router.get('/issued/:id', async (req, res, next) => {
         const user = await single(req.lettersDb.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', propId).maybeSingle());
         if (user) recipientName = fullName(user);
       }
+      const hasNotarizedFile = hasUploadedNotarizedPdf(psc.contract_file_url);
+      const isNotarized = Boolean(psc.is_notarized);
       return res.json({
         success: true,
         data: {
           id: psc.id,
+          template_code: CODES.contract,
+          issued_at: psc.created_at,
           rendered_html: psc.contract_file_url,
-          is_notarized: Boolean(psc.is_notarized),
+          is_notarized: isNotarized,
+          has_notarized_file: hasNotarizedFile,
+          notarized_status: isNotarized ? 'VERIFIED' : hasNotarizedFile ? 'PENDING_REVIEW' : 'AWAITING_UPLOAD',
           template_variables: {
             title: psc.detailed_proposals?.concept_proposals?.title || 'Professional Service Contract',
             recipientName,
@@ -733,6 +746,39 @@ router.get('/issued/:id', async (req, res, next) => {
     }
 
     throw fail(404, 'Issued document not found.');
+  } catch (error) { next(error); }
+});
+
+router.post('/issued/:id/verify-notarized', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) throw fail(400, 'Invalid document ID.');
+
+    const psc = await single(req.lettersDb.from('professional_service_contracts')
+      .select('id,contract_file_url,is_notarized,created_at')
+      .eq('id', req.params.id).maybeSingle());
+    if (!psc) throw fail(404, 'Contract record not found.');
+    if (!hasUploadedNotarizedPdf(psc.contract_file_url)) {
+      throw fail(400, 'No notarized contract PDF has been submitted for review yet.');
+    }
+
+    const { data: updated, error: updateErr } = await req.lettersDb
+      .from('professional_service_contracts')
+      .update({ is_notarized: true })
+      .eq('id', psc.id)
+      .select('id,contract_file_url,is_notarized,created_at')
+      .single();
+    if (updateErr) throw fail(503, `Could not accept notarized contract: ${updateErr.message}`);
+
+    res.json({
+      success: true,
+      message: 'Notarized contract accepted and verified.',
+      data: {
+        id: updated.id,
+        is_notarized: Boolean(updated.is_notarized),
+        has_notarized_file: true,
+        notarized_status: 'VERIFIED',
+      },
+    });
   } catch (error) { next(error); }
 });
 
