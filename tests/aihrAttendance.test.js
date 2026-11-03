@@ -31,3 +31,49 @@ test('attendance persists before a verdict and uses optimistic concurrency to re
   await assert.rejects(saveAttendance(db, id, 'staff', { presentedOn: '2026-10-29', participants: [], expectedUpdatedAt: 'stale' }), { status: 409 });
   assert.equal(stored.participants.length, 1);
 });
+
+test('saveAttendance simplifies present/absent recording using invitation date and proponent/proxy', async (t) => {
+  const queries = require('../src/services/aihrQueries');
+  let stored = null;
+  const mockConcept = {
+    id,
+    title: 'Test proposal',
+    proponent: { id: 'proponent-1', name: 'Dr. Santos', department: 'CS' },
+    invitation: {
+      event_date: '2026-11-10',
+      event_time: '09:00:00',
+      venue: 'Hall A',
+      proxy_requests: [{ id: 'proxy-1', proxy_name: 'Mr. Reyes', proxy_position: 'Lecturer', status: 'APPROVED' }],
+    },
+  };
+  t.mock.method(queries, 'loadAihrConcept', async () => mockConcept);
+
+  const db = { from(table) {
+    let write;
+    const q = { select: () => q, eq: () => q, in: () => q,
+      insert(value) { write = value; return q; }, update(value) { write = value; return q; },
+      async maybeSingle() {
+        if (!write) return { data: stored };
+        stored = { ...stored, ...write }; return { data: stored };
+      }, single() { return q.maybeSingle(); } };
+    return q;
+  } };
+
+  // Approved proxy is prioritized as attendee
+  const res1 = await saveAttendance(db, id, 'staff', { status: 'PRESENT' });
+  assert.equal(res1.status, 'PRESENT');
+  assert.equal(res1.presented_on, '2026-11-10');
+  assert.equal(res1.attendee_name, 'Mr. Reyes (Lecturer)');
+  assert.equal(res1.attendee_role, 'PROXY');
+
+  // Without approved proxy, uses proponent
+  mockConcept.invitation.proxy_requests = [];
+  const res2 = await saveAttendance(db, id, 'staff', { status: 'ABSENT' });
+  assert.equal(res2.status, 'ABSENT');
+  assert.equal(res2.attendee_name, 'Dr. Santos');
+  assert.equal(res2.attendee_role, 'PROPONENT');
+
+  // Without invitation and presentedOn, throws 400
+  mockConcept.invitation = null;
+  await assert.rejects(saveAttendance(db, id, 'staff', { status: 'PRESENT' }), { status: 400 });
+});

@@ -1,4 +1,4 @@
-const { loadAihrConcept } = require('./aihrQueries');
+const queries = require('./aihrQueries');
 const { isValidDate } = require('./aihrRules');
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -25,18 +25,78 @@ function validateAttendance(body) {
 async function readAttendance(db, conceptId) {
   const { data, error } = await db.from('aihr_presentations').select('*').eq('concept_proposal_id', conceptId).maybeSingle();
   if (error) throw fail(503, 'Unable to read attendance. Retry.');
-  return data;
+  if (!data) return null;
+  const first = Array.isArray(data.participants) ? data.participants[0] : null;
+  return {
+    ...data,
+    status: first?.status || 'PENDING',
+    attendee_name: first?.name || null,
+    attendee_role: first?.role || null,
+  };
 }
 
 async function saveAttendance(db, conceptId, actorId, body) {
-  const input = validateAttendance(body);
-  if (!await loadAihrConcept(db, conceptId)) throw fail(404, 'Screened proposal not found.');
+  const concept = await queries.loadAihrConcept(db, conceptId);
+  if (!concept) throw fail(404, 'Screened proposal not found.');
+
+  let input;
+  if (body?.status && STATUSES.includes(String(body.status).toUpperCase())) {
+    const status = String(body.status).toUpperCase();
+    const presentedOn = body.presentedOn || concept.invitation?.event_date;
+    if (!presentedOn || !isValidDate(presentedOn)) {
+      throw fail(400, 'An AIHR invitation with an event date is required before recording attendance.');
+    }
+    const approvedProxy = (concept.invitation?.proxy_requests || []).find((p) => p.status === 'APPROVED');
+    const attendeeName = approvedProxy
+      ? `${approvedProxy.proxy_name} (${approvedProxy.proxy_position})`
+      : (concept.proponent?.name || 'Proponent');
+    const attendeeRole = approvedProxy ? 'PROXY' : 'PROPONENT';
+    const attendeeId = approvedProxy?.id || concept.proponent?.id || '00000000-0000-4000-8000-000000000001';
+
+    input = {
+      presented_on: presentedOn,
+      participants: [{
+        id: attendeeId,
+        name: attendeeName,
+        role: attendeeRole,
+        affiliation: concept.proponent?.department || '',
+        note: approvedProxy ? `Approved proxy for ${concept.proponent?.name || 'proponent'}` : '',
+        status,
+      }],
+    };
+  } else {
+    input = validateAttendance(body);
+  }
+
   const values = { ...input, updated_by: actorId, updated_at: new Date().toISOString() };
-  const result = body.expectedUpdatedAt
-    ? await db.from('aihr_presentations').update(values).eq('concept_proposal_id', conceptId).eq('updated_at', body.expectedUpdatedAt).select('*').maybeSingle()
-    : await db.from('aihr_presentations').insert({ ...values, concept_proposal_id: conceptId }).select('*').single();
-  if (result.error || !result.data) throw fail(result.error ? (['23505', '23514', '40P01'].includes(result.error.code) ? 409 : 503) : 409, result.error?.code === '23514' ? result.error.message : 'Attendance changed or could not be saved. Reload before retrying.');
-  return result.data;
+  const existing = await db.from('aihr_presentations').select('updated_at').eq('concept_proposal_id', conceptId).maybeSingle();
+  if (existing.error) throw fail(503, 'Unable to check existing attendance.');
+
+  let result;
+  if (existing.data) {
+    let query = db.from('aihr_presentations').update(values).eq('concept_proposal_id', conceptId);
+    if (body?.expectedUpdatedAt) {
+      query = query.eq('updated_at', body.expectedUpdatedAt);
+    }
+    result = await query.select('*').maybeSingle();
+  } else {
+    result = await db.from('aihr_presentations').insert({ ...values, concept_proposal_id: conceptId }).select('*').single();
+  }
+
+  if (result.error || !result.data) {
+    throw fail(
+      result.error ? (['23505', '23514', '40P01'].includes(result.error.code) ? 409 : 503) : 409,
+      result.error?.code === '23514' ? result.error.message : 'Attendance changed or could not be saved. Reload before retrying.'
+    );
+  }
+
+  const first = Array.isArray(result.data.participants) ? result.data.participants[0] : null;
+  return {
+    ...result.data,
+    status: first?.status || 'PENDING',
+    attendee_name: first?.name || null,
+    attendee_role: first?.role || null,
+  };
 }
 
 module.exports = { validateAttendance, readAttendance, saveAttendance };
