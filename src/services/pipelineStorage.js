@@ -41,6 +41,9 @@ const storeReviewFile = (db, reviewId, round, kind, file) =>
 const storeConceptFile = (db, conceptId, kind, file) =>
   storeFile(db, 'proposals', `concepts/${conceptId}/${kind}-${randomUUID()}${extensionOf(file)}`, file);
 
+const storeProxyReason = (db, conceptId, file) =>
+  storeFile(db, 'aihr-proxy-reasons', `${conceptId}/${randomUUID()}.pdf`, file);
+
 const storeExternalFundingFile = async (db, requestId, kind, file) => {
   const objectPath = `external-funding/${requestId}/${kind}-${randomUUID()}${extensionOf(file)}`;
   const { error } = await db.storage.from('proposals').upload(objectPath, file.buffer, { contentType: file.mimetype, upsert: false });
@@ -53,6 +56,7 @@ const refreshDocumentUrls = async (db, value) => {
   const origin = new URL(process.env.SUPABASE_URL).origin;
   const signed = new Map();
   const urlFields = new Set([
+    'reason_file_url',
     'dataUrl', 'concept_paper_file_url', 'endorsement_file_url', 'college_memo_file_url',
     'manuscriptUrl', 'revisedFileUrl', 'actionSheetFileUrl', 'revisionHistoryFileUrl',
     'assessmentFileUrl', 'actionSheetUrl', 'fileUrl', 'scoresheetFileUrl',
@@ -68,7 +72,7 @@ const refreshDocumentUrls = async (db, value) => {
     let url;
     try { url = new URL(item); } catch { return item; }
     if (url.origin !== origin || url.username || url.password) return item;
-    const match = /^\/storage\/v1\/object\/(?:sign|public|authenticated)\/(proposals|reviews)\/(.+)$/.exec(url.pathname);
+    const match = /^\/storage\/v1\/object\/(?:sign|public|authenticated)\/(proposals|reviews|aihr-proxy-reasons)\/(.+)$/.exec(url.pathname);
     if (!match) return item;
     let objectPath;
     try { objectPath = decodeURIComponent(match[2]); } catch { throw fail(503, 'Invalid stored document path.'); }
@@ -93,7 +97,7 @@ const removeStoredFiles = async (db, urls) => {
     try {
       const url = new URL(raw);
       if (url.origin !== new URL(process.env.SUPABASE_URL).origin) continue;
-      const match = /^\/storage\/v1\/object\/(?:sign|public|authenticated)\/(proposals|reviews)\/(.+)$/.exec(url.pathname);
+      const match = /^\/storage\/v1\/object\/(?:sign|public|authenticated)\/(proposals|reviews|aihr-proxy-reasons)\/(.+)$/.exec(url.pathname);
       if (match) {
         const { error } = await db.storage.from(match[1]).remove([decodeURIComponent(match[2])]);
         if (error) console.error('Orphan document cleanup failed:', error.message);
@@ -101,4 +105,4 @@ const removeStoredFiles = async (db, urls) => {
     } catch (error) { console.error('Orphan document cleanup failed:', error.message); }
   }
 };
-module.exports = { storeProposalFile, storeReviewFile, storeConceptFile, storeExternalFundingFile, refreshDocumentUrls, removeStoredFiles, SIGNED_URL_TTL_SECONDS };
+module.exports = { storeProposalFile, storeReviewFile, storeConceptFile, storeProxyReason, storeExternalFundingFile, refreshDocumentUrls, removeStoredFiles, SIGNED_URL_TTL_SECONDS };

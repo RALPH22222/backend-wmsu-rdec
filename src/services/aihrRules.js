@@ -1,4 +1,5 @@
 // Pure AIHR / en banc rules: no I/O, no Supabase. Mirrors wmsu-rdec/src/lib/aihrMeta.ts vocabulary.
+const { localDate } = require('../utils/callWindow');
 const VERDICTS = Object.freeze(['PASS', 'CONDITIONALLY_APPROVED', 'FAIL']);
 const OUTCOMES = Object.freeze(['APPROVED_FOR_IMPLEMENTATION', 'NOT_APPROVED']);
 const STAGES = Object.freeze({
@@ -38,13 +39,32 @@ const isClearedForTechnicalReview = ({ screeningDecision, verdict, outcome }) =>
   screeningDecision === 'PASS' && (verdict === 'PASS' ||
     (verdict === 'CONDITIONALLY_APPROVED' && outcome === 'APPROVED_FOR_IMPLEMENTATION'));
 
-const canLogVerdict = ({ screeningDecision, hasDecision, detailedSubmitted, technicalStarted }) => {
+const canManageInvitation = ({ screeningDecision, hasDecision, detailedSubmitted, technicalStarted }) => {
   if (screeningDecision !== 'PASS') return { ok: false, reason: 'Only concepts that passed preliminary screening can be logged' };
   if (technicalStarted) return { ok: false, reason: 'Technical review has already started' };
   if (!detailedSubmitted) return { ok: false, reason: 'Collect the detailed proposal before AIHR' };
   if (hasDecision) return { ok: false, reason: 'Withdraw the en banc decision before changing the verdict' };
   return { ok: true };
 };
+
+const invitationGate = (invitation, now = new Date()) => {
+  if (!invitation || !Array.isArray(invitation.recipients) || !invitation.recipients.length ||
+    !invitation.recipients.every((recipient) => recipient.status === 'sent' && recipient.sentAt && recipient.messageId)) {
+    return { ok: false, reason: 'Send the AIHR invitation to every listed recipient before recording a verdict.' };
+  }
+  if (!invitation.event_date || !isValidDate(invitation.event_date)) return { ok: false, reason: 'The AIHR invitation needs a valid event date.' };
+  if (invitation.event_date > localDate(now)) return { ok: false, reason: `Verdicts open on ${invitation.event_date} (Manila time), the scheduled AIHR date.` };
+  return { ok: true };
+};
+
+const canLogVerdict = (facts, now = new Date()) => {
+  const gate = canManageInvitation(facts);
+  return gate.ok ? invitationGate(facts.invitation, now) : gate;
+};
+
+const canInviteProponent = (facts) => facts.verdict
+  ? { ok: false, reason: 'The AIHR result is already recorded.' }
+  : canManageInvitation(facts);
 
 const canDeliberate = ({ verdict, detailedSubmitted, technicalStarted }) => {
   if (verdict !== 'CONDITIONALLY_APPROVED') return { ok: false, reason: 'Only conditionally approved proposals go to en banc deliberation' };
@@ -89,6 +109,7 @@ const validateDeliberationInput = ({ outcome, note, deliberatedOn }) => {
 };
 
 module.exports = {
+  canManageInvitation, canInviteProponent, invitationGate,
   isValidDate,
   VERDICTS, OUTCOMES, STAGES, QUALIFYING_SCORE, MAX_SCORE, MAX_REMARKS,
   stageFor, isClearedForDetailedSubmission, isClearedForTechnicalReview, canLogVerdict, canDeliberate, validateVerdictInput, validateDeliberationInput,

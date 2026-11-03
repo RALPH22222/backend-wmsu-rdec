@@ -58,5 +58,6 @@ const uploadRevision = fieldsMiddleware([{ name: 'revised_file', maxCount: 1 }, 
 const uploadReviewSubmission = fieldsMiddleware([{ name: 'assessment_file', maxCount: 1 }, { name: 'action_sheet_file', maxCount: 1 }], true);
 // AIHR Result Summary (FR-003.00) uploaded by RPDU with the offline verdict.
 const uploadAihrScoresheet = fieldsMiddleware([{ name: 'scoresheet_file', maxCount: 1 }]);
+const uploadAihrProxyReason = fieldsMiddleware([{ name: 'reason_file', maxCount: 1 }]);
 
-module.exports = { uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, MAX_FILE_SIZE };
+module.exports = { uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, uploadAihrProxyReason, MAX_FILE_SIZE };

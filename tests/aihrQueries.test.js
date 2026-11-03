@@ -17,6 +17,7 @@ const row = (over = {}) => ({
     logged_at: '2026-10-02T00:00:00Z', updated_at: '2026-10-02T00:00:00Z', logger: person('Rico', 'Santos'),
   }],
   en_banc: [],
+  invitation: { event_date: '2020-01-01', recipients: [{ status: 'sent', sentAt: '2019-12-01T00:00:00Z', messageId: 'message' }] },
   detail: [{ id: 'd-1', status: 'PENDING_ASSIGNMENT', detailed_file_url: 'https://wmsu-rdec.ph/proposals/x', submitted_at: '2026-10-03T00:00:00Z' }],
   ...over,
 });
@@ -32,7 +33,7 @@ test('toAihrConcept shapes a queued conditionally approved concept and ignores a
   assert.equal(concept.canDeliberate, false);
   assert.equal(concept.researchAgenda, 'Disaster resilience');
   assert.equal(concept.proposedBudget, 250000);
-  assert.deepEqual(concept.proponent, { id: 'Ana-id', name: 'Ana Reyes', department: 'CCS' });
+  assert.deepEqual(concept.proponent, { id: 'Ana-id', name: 'Ana Reyes', email: null, department: 'CCS' });
   assert.equal(concept.screenedAt, '2026-09-10T00:00:00Z');
 });
 
@@ -75,7 +76,7 @@ test('enBanc.notice picks the latest notice for the proponent when there are sev
 test('listAihrConcepts and loadAihrConcept embed only qualification notice letters', async () => {
   const calls = [];
   const db = { from: (table) => { const ops = []; calls.push({ table, ops }); const b = {};
-    for (const op of ['select', 'eq', 'in', 'order']) b[op] = (...args) => { ops.push([op, ...args]); return b; };
+    for (const op of ['select', 'eq', 'in', 'order', 'range']) b[op] = (...args) => { ops.push([op, ...args]); return b; };
     b.maybeSingle = () => Promise.resolve({ data: null, error: null });
     b.then = (resolve, reject) => Promise.resolve({ data: [], error: null }).then(resolve, reject);
     return b; } };
@@ -84,4 +85,16 @@ test('listAihrConcepts and loadAihrConcept embed only qualification notice lette
   for (const { ops } of calls) {
     assert.ok(ops.some(([op, column, value]) => op === 'in' && column === 'letters.template_code' && JSON.stringify(value) === JSON.stringify(['EN_BANC_NOTICE', 'AIHR_PASS_NOTICE'])), JSON.stringify(ops));
   }
+});
+
+test('bulk invitation selection reads all pages beyond the default API limit', async () => {
+  const rows = Array.from({ length: 1001 }, (_, index) => ({ id: String(index).padStart(4, '0') }));
+  const ranges = [];
+  const db = { from() {
+    const q = { select: () => q, eq: () => q, in: () => q, order: () => q,
+      range(start, end) { ranges.push([start, end]); return Promise.resolve({ data: rows.slice(start, end + 1) }); } };
+    return q;
+  } };
+  assert.equal((await listAihrConcepts(db)).length, 1001);
+  assert.deepEqual(ranges, [[0, 499], [500, 999], [1000, 1499]]);
 });

@@ -1,10 +1,12 @@
 const express = require('express');
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
 const { requireRole } = require('../../middlewares/auth/requireRole');
-const { uploadAihrScoresheet } = require('../../middlewares/upload/pipelineUpload');
+const { uploadAihrScoresheet, uploadAihrProxyReason } = require('../../middlewares/upload/pipelineUpload');
 const queries = require('../../services/aihrQueries');
 const actions = require('../../services/aihrActions');
 const attendance = require('../../services/aihrAttendance');
+const invitations = require('../../services/aihrInvitation');
+const proxies = require('../../services/aihrProxy');
 const { refreshDocumentUrls } = require('../../services/pipelineStorage');
 
 const router = express.Router();
@@ -12,7 +14,40 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const badId = (res) => res.status(400).json({ success: false, message: 'Invalid concept proposal ID.' });
 const sendError = (res, error, next) => (error.errors ? res.status(error.status).json({ success: false, message: error.message, errors: error.errors }) : next(error));
 
-router.use(requireAuth, requireRole('RPDU', 'ADMIN'));
+router.use(requireAuth);
+
+router.get('/invitations/mine', requireRole('PROPONENT'), async (req, res, next) => {
+  try { res.json({ success: true, data: await refreshDocumentUrls(req.db, await proxies.listMyInvitations(req.db, req.user.id)) }); } catch (error) { next(error); }
+});
+router.post('/concepts/:id/proxy', requireRole('PROPONENT'), uploadAihrProxyReason, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res);
+    res.json({ success: true, data: await proxies.requestProxy(req.db, { conceptId: req.params.id, userId: req.user.id, body: req.body, file: req.files?.reason_file?.[0] }) });
+  } catch (error) { next(error); }
+});
+
+router.use(requireRole('RPDU', 'ADMIN'));
+router.put('/proxy-requests/:id', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res);
+    res.json({ success: true, data: await proxies.decideProxy(req.db, { requestId: req.params.id, actorId: req.user.id, body: req.body }) });
+  } catch (error) { next(error); }
+});
+
+router.put('/concepts/:id/invitation', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res);
+    res.json({ success: true, data: await invitations.saveInvitation(req.db, { conceptId: req.params.id, actorId: req.user.id, body: req.body }) });
+  } catch (error) { next(error); }
+});
+
+router.post('/concepts/:id/invitation/send', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res);
+    const result = await invitations.sendInvitationRecipient(req.db, { conceptId: req.params.id, actorId: req.user.id, body: req.body });
+    res.json({ success: true, data: result.invitation, warning: result.warning });
+  } catch (error) { next(error); }
+});
 
 router.post('/concepts/:id/notice', async (req, res, next) => {
   try {

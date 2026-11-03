@@ -11,8 +11,9 @@ const departmentOf = (person) => one(person?.departments)?.name || person?.colle
 // The letters embed is filtered to the en banc notice by the callers (an embed filter, so the parent row is not inner-joined).
 const CONCEPT_SELECT = `
   id, title, research_agenda, custom_research_agenda, proposed_budget, submitted_at,
-  proponent:users!concept_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, college_department, departments:department_id(name)),
+  proponent:users!concept_proposals_proponent_id_fkey(id, email, first_name, middle_name, last_name, suffix, college_department, departments:department_id(name)),
   screening:preliminary_screenings!inner(decision, reviewed_at),
+  invitation:aihr_invitations(*, proxy_requests:aihr_proxy_requests(*)),
   aihr:aihr_results(id, verdict, score, presented_on, remarks, scoresheet_file_url, logged_by, logged_at, updated_at,
     logger:users!aihr_results_logged_by_fkey(first_name, middle_name, last_name, suffix)),
   en_banc:en_banc_decisions(id, outcome, note, deliberated_on, decided_by, decided_at,
@@ -29,8 +30,16 @@ const run = async (query, what) => {
 
 const byScreenedDesc = (a, b) => (Date.parse(one(b.screening)?.reviewed_at || 0) - Date.parse(one(a.screening)?.reviewed_at || 0)) || String(a.id).localeCompare(String(b.id));
 
-const listAihrConcepts = async (db) =>
-  ((await run(db.from('concept_proposals').select(CONCEPT_SELECT).eq('screening.decision', 'PASS').in('letters.template_code', [CODES.enBanc, CODES.aihrPass]), 'AIHR concepts')) || []).sort(byScreenedDesc);
+const listAihrConcepts = async (db) => {
+  const rows = [];
+  // Bulk selection must not silently stop at the Data API's default row limit.
+  for (let offset = 0; ; offset += 500) {
+    const page = (await run(db.from('concept_proposals').select(CONCEPT_SELECT).eq('screening.decision', 'PASS')
+      .in('letters.template_code', [CODES.enBanc, CODES.aihrPass]).order('id').range(offset, offset + 499), 'AIHR concepts')) || [];
+    rows.push(...page);
+    if (page.length < 500) return rows.sort(byScreenedDesc);
+  }
+};
 
 const loadAihrConcept = async (db, id) =>
   (await run(db.from('concept_proposals').select(CONCEPT_SELECT).eq('id', id).eq('screening.decision', 'PASS').in('letters.template_code', [CODES.enBanc, CODES.aihrPass]).maybeSingle(), 'the concept proposal')) || null;
@@ -41,6 +50,7 @@ const factsOf = (row) => {
   const aihr = one(row.aihr);
   const enBanc = one(row.en_banc);
   return {
+    invitation: one(row.invitation),
     screeningDecision: one(row.screening)?.decision || null,
     verdict: aihr?.verdict || null,
     outcome: enBanc?.outcome || null,
@@ -69,10 +79,14 @@ const toAihrConcept = (row) => {
     title: row.title,
     researchAgenda: row.research_agenda === 'OTHER' && row.custom_research_agenda ? row.custom_research_agenda : row.research_agenda,
     proposedBudget: Number(row.proposed_budget) || 0,
-    proponent: { id: proponent?.id || null, name: fullName(proponent) || 'Unknown proponent', department: departmentOf(proponent) },
+    proponent: { id: proponent?.id || null, name: fullName(proponent) || 'Unknown proponent', email: proponent?.email || null, department: departmentOf(proponent) },
     screenedAt: one(row.screening)?.reviewed_at || null,
     stage: rules.stageFor(facts),
     qualificationNotice: noticeOf(row, proponent?.id),
+    invitation: facts.invitation,
+    verdictBlockedReason: rules.canLogVerdict(facts).reason || null,
+    canManageInvitation: rules.canManageInvitation(facts).ok,
+    canInviteProponent: rules.canInviteProponent(facts).ok && Boolean(proponent?.email),
     aihr: aihr ? {
       verdict: aihr.verdict, score: aihr.score == null ? null : Number(aihr.score), presentedOn: aihr.presented_on, remarks: aihr.remarks || '',
       scoresheetFileUrl: aihr.scoresheet_file_url, loggedBy: fullName(one(aihr.logger)) || 'RPDU', loggedAt: aihr.logged_at, updatedAt: aihr.updated_at,

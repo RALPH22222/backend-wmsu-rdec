@@ -23,6 +23,7 @@ const logVerdict = async (db, { conceptId, actorId, body, file }) => {
   const existing = one(row.aihr);
   const input = rules.validateVerdictInput({ verdict: body?.verdict, score: body?.score, presentedOn: body?.presentedOn, remarks: body?.remarks, hasFile: Boolean(file) || Boolean(existing) });
   if (!input.ok) throw fail(400, input.errors[0], { errors: input.errors });
+  if (body.presentedOn !== facts.invitation.event_date) throw fail(400, 'The presentation date must match the sent AIHR invitation.');
   const scoresheetUrl = file ? await storeConceptFile(db, row.id, 'aihr-scoresheet', file) : existing.scoresheet_file_url;
   const now = new Date().toISOString();
   const { error } = await db.from('aihr_results').upsert({

@@ -14,7 +14,7 @@ const getProfile = async (req, res, next) => {
     // Fetch user profile from public.users with joined department
     let { data: profile, error } = await client
       .from('users')
-      .select('id, first_name, middle_name, last_name, suffix, email, contact_number, department_id, sex, role, created_at, is_eligible_to_submit, departments:department_id(id, name)')
+      .select('id, first_name, middle_name, last_name, suffix, email, contact_number, department_id, sex, role, is_rpdu_head, created_at, is_eligible_to_submit, departments:department_id(id, name)')
       .eq('id', userId)
       .maybeSingle();
 
@@ -44,7 +44,7 @@ const getProfile = async (req, res, next) => {
       const { data: inserted, error: insertErr } = await client
         .from('users')
         .insert(newProfile)
-        .select('id, first_name, middle_name, last_name, suffix, email, contact_number, department_id, sex, role, created_at, is_eligible_to_submit, departments:department_id(id, name)')
+        .select('id, first_name, middle_name, last_name, suffix, email, contact_number, department_id, sex, role, is_rpdu_head, created_at, is_eligible_to_submit, departments:department_id(id, name)')
         .single();
 
       if (!insertErr && inserted) {
@@ -156,7 +156,7 @@ const updateProfile = async (req, res, next) => {
       .from('users')
       .update(updates)
       .eq('id', userId)
-      .select('id, first_name, middle_name, last_name, suffix, email, contact_number, department_id, sex, role, created_at, is_eligible_to_submit, departments:department_id(id, name)')
+      .select('id, first_name, middle_name, last_name, suffix, email, contact_number, department_id, sex, role, is_rpdu_head, created_at, is_eligible_to_submit, departments:department_id(id, name)')
       .single();
 
     if (updateErr) {

@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const rules = require('../src/services/aihrRules');
+const invitation = { event_date: '2020-01-01', recipients: [{ status: 'sent', sentAt: '2019-12-01T00:00:00Z', messageId: 'message' }] };
 
 test('manual 3.4 collects detailed proposals before AIHR, then gates technical review', () => {
   const facts = { screeningDecision: 'PASS', verdict: null, outcome: null, detailedSubmitted: false };
@@ -8,7 +9,7 @@ test('manual 3.4 collects detailed proposals before AIHR, then gates technical r
   assert.equal(rules.isClearedForDetailedSubmission(facts), true);
   assert.equal(rules.isClearedForTechnicalReview(facts), false);
   assert.equal(rules.canLogVerdict(facts).ok, false);
-  const received = { ...facts, detailedSubmitted: true };
+  const received = { ...facts, detailedSubmitted: true, invitation };
   assert.equal(rules.stageFor(received), 'AWAITING_AIHR');
   assert.equal(rules.canLogVerdict(received).ok, true);
   const conditional = { ...received, verdict: 'CONDITIONALLY_APPROVED' };
@@ -30,7 +31,7 @@ test('manual 3.4 collects detailed proposals before AIHR, then gates technical r
 });
 
 test('AIHR edits are locked by technical work or an en banc decision, not by detailed upload', () => {
-  const facts = { screeningDecision: 'PASS', detailedSubmitted: true, hasDecision: false, verdict: 'CONDITIONALLY_APPROVED' };
+  const facts = { screeningDecision: 'PASS', detailedSubmitted: true, hasDecision: false, verdict: 'CONDITIONALLY_APPROVED', invitation };
   assert.equal(rules.canLogVerdict(facts).ok, true);
   assert.equal(rules.canDeliberate(facts).ok, true);
   assert.equal(rules.canLogVerdict({ ...facts, technicalStarted: true }).ok, false);
