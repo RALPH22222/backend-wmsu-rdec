@@ -307,12 +307,7 @@ const getContractsHandler = async (req, res, next) => {
       const detail = detailMap.get(concept.id);
       if (!detail) return false;
       const alloc = allocMap.get(detail.id);
-      const hasSignedBudget = Boolean(
-        alloc?.is_approved &&
-        alloc?.budget_pdf_url &&
-        !String(alloc.budget_pdf_url).includes('placeholder.wmsu.edu.ph')
-      );
-      return hasSignedBudget;
+      return Boolean(alloc?.is_approved);
     });
 
     const result = await Promise.all(
@@ -389,7 +384,7 @@ const postPreviewHandler = async (req, res, next) => {
       recipient: user,
       letterDate,
       signatories,
-      signatures: savedSignatures,
+      signatures: {},
       contractData: finalContractData,
     });
 
@@ -440,7 +435,7 @@ const postDownloadPdfHandler = async (req, res, next) => {
       recipient: user,
       letterDate,
       signatories,
-      signatures: savedSignatures,
+      signatures: {},
       contractData: finalContractData,
     });
 

@@ -387,11 +387,8 @@ router.get('/sources', async (req, res, next) => {
       const proposalRevisions = detail ? revisions.filter((item) => item.detailed_proposal_id === detail.id) : [];
       const hasClearance = Boolean(detail && clearances.some((item) => item.detailed_proposal_id === detail.id));
       const hasPsc = Boolean(detail && pscs.some((item) => item.detailed_proposal_id === detail.id));
-      const hasSignedBudget = Boolean(
-        alloc?.is_approved &&
-        alloc?.budget_pdf_url &&
-        !String(alloc.budget_pdf_url).includes('placeholder.wmsu.edu.ph')
-      );
+      const isBudgetApproved = Boolean(alloc?.is_approved);
+      const hasSignedBudget = isBudgetApproved;
       const issuedCodes = issued.filter((item) => item.concept_proposal_id === proposal.id);
       const finalApprovedBudget = Number(alloc?.total_approved_amount) || Number(proposal.proposed_budget) || 180000;
       return {
@@ -401,20 +398,20 @@ router.get('/sources', async (req, res, next) => {
         proponentId: proposal.proponent_id,
         proponentName: names.get(proposal.proponent_id) || 'Unknown proponent',
         finalApprovedBudget,
-        isBudgetApproved: Boolean(alloc?.is_approved),
+        isBudgetApproved,
         hasSignedBudget,
         screeningDecision: screening?.decision || 'PASS',
         screeningReady: Boolean(screening),
         invitationReady: proposalReviews.length > 0,
         certificateReady: hasClearance,
-        contractReady: hasSignedBudget,
+        contractReady: isBudgetApproved,
         contractIssued: hasPsc,
         prerequisites: {
           screeningPassed: Boolean(screening && screening.decision === 'PASS'),
           technicalClearanceApproved: hasClearance,
           budgetAllocated: Boolean(alloc),
-          lineItemBudgetSigned: hasSignedBudget,
-          eligibleForContract: hasSignedBudget,
+          lineItemBudgetSigned: isBudgetApproved,
+          eligibleForContract: isBudgetApproved,
         },
         certificateAttachments: [],
         reviewers: proposalReviews.map((item) => ({ reviewId: item.id, name: names.get(item.evaluator_id) || 'Reviewer', issued: false })),
@@ -498,13 +495,21 @@ const validateInput = async (db, input) => {
     firstParty: cleanName(signatories.firstParty) || pscAutofill?.signatories?.firstParty || '',
     secondParty: cleanName(signatories.secondParty) || pscAutofill?.studyLeader || (recipient ? fullName(recipient) : 'Study Leader'),
   };
-  const cleanSignatures = {
-    coordinator: cleanSignature(signatures.coordinator),
-    director: cleanSignature(signatures.director),
-    vicePresident: cleanSignature(signatures.vicePresident),
-    firstParty: cleanSignature(signatures.firstParty),
-    secondParty: cleanSignature(signatures.secondParty),
-  };
+  const cleanSignatures = isContract
+    ? {
+        coordinator: '',
+        director: '',
+        vicePresident: '',
+        firstParty: '',
+        secondParty: '',
+      }
+    : {
+        coordinator: cleanSignature(signatures.coordinator),
+        director: cleanSignature(signatures.director),
+        vicePresident: cleanSignature(signatures.vicePresident),
+        firstParty: cleanSignature(signatures.firstParty),
+        secondParty: cleanSignature(signatures.secondParty),
+      };
 
   // Step 9.1 PSC Template Autofill Engine: Merge database-pulled Final Approved Budget, Proponent Name, and Proposal Title
   const resolvedContractData = isContract
@@ -650,6 +655,54 @@ router.post('/issue', async (req, res, next) => {
 const hasUploadedNotarizedPdf = (url) =>
   Boolean(url && typeof url === 'string' && !url.trim().startsWith('<'));
 
+const PSC_STAGES = {
+  AWAITING_SIGNED: {
+    code: 'AWAITING_SIGNED',
+    label: 'Awaiting Signed PSC',
+    tone: 'amber',
+    stepNumber: 1,
+    description: 'Proponent is gathering in-person physical signatures across parties.',
+  },
+  SIGNED_RECEIVED: {
+    code: 'SIGNED_RECEIVED',
+    label: 'Signed PSC Received',
+    tone: 'sky',
+    stepNumber: 2,
+    description: 'Physically signed contract copy received by RPDU office; awaiting Page 6 acknowledgement.',
+  },
+  ACKNOWLEDGED: {
+    code: 'ACKNOWLEDGED',
+    label: 'Acknowledged (Page 6 Complete)',
+    tone: 'emerald',
+    stepNumber: 3,
+    description: 'RPDU completed Page 6 physical acknowledgement and notarization. Ready for Inception Scheduling.',
+  },
+};
+
+const resolvePscStage = (psc) => {
+  if (Boolean(psc?.is_notarized)) {
+    return PSC_STAGES.ACKNOWLEDGED;
+  }
+  const rawUrl = typeof psc?.contract_file_url === 'string' ? psc.contract_file_url : '';
+  if (rawUrl.includes('PSC_STAGE:SIGNED_RECEIVED')) {
+    return PSC_STAGES.SIGNED_RECEIVED;
+  }
+  return PSC_STAGES.AWAITING_SIGNED;
+};
+
+const applyPscStageMarker = (raw, stage) => {
+  const clean = (raw || '')
+    .replace(/<!--\s*PSC_STAGE:SIGNED_RECEIVED\s*-->\n?/gi, '')
+    .replace(/\[PSC_STAGE:SIGNED_RECEIVED\]\s*/gi, '')
+    .trim();
+  if (stage === 'SIGNED_RECEIVED') {
+    return clean.startsWith('<')
+      ? `<!-- PSC_STAGE:SIGNED_RECEIVED -->\n${clean}`
+      : `[PSC_STAGE:SIGNED_RECEIVED] ${clean}`.trim();
+  }
+  return clean;
+};
+
 router.get('/issued', async (req, res, next) => {
   try {
     const lettersPromise = rows(req.lettersDb.from('official_letters')
@@ -677,6 +730,7 @@ router.get('/issued', async (req, res, next) => {
       const proponentName = (concept?.proponent_id && proponentMap.get(concept.proponent_id)) || 'Study Leader';
       const hasNotarizedFile = hasUploadedNotarizedPdf(psc.contract_file_url);
       const isNotarized = Boolean(psc.is_notarized);
+      const stageInfo = resolvePscStage(psc);
       return {
         id: psc.id,
         concept_proposal_id: psc.detailed_proposals?.concept_proposal_id,
@@ -686,6 +740,10 @@ router.get('/issued', async (req, res, next) => {
         is_notarized: isNotarized,
         has_notarized_file: hasNotarizedFile,
         notarized_status: isNotarized ? 'VERIFIED' : hasNotarizedFile ? 'PENDING_REVIEW' : 'AWAITING_UPLOAD',
+        psc_stage: stageInfo.code,
+        psc_stage_label: stageInfo.label,
+        psc_stage_tone: stageInfo.tone,
+        can_proceed_to_inception: stageInfo.code === 'ACKNOWLEDGED',
         template_variables: {
           title,
           recipientName: proponentName,
@@ -717,35 +775,128 @@ router.get('/issued/:id', async (req, res, next) => {
       .eq('id', req.params.id).maybeSingle());
     if (psc) {
       let recipientName = 'Study Leader';
+      let user = null;
       const propId = psc.detailed_proposals?.concept_proposals?.proponent_id;
       if (propId) {
-        const user = await single(req.lettersDb.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', propId).maybeSingle());
+        user = await single(req.lettersDb.from('users').select('id,first_name,middle_name,last_name,suffix').eq('id', propId).maybeSingle());
         if (user) recipientName = fullName(user);
       }
-      const hasNotarizedFile = hasUploadedNotarizedPdf(psc.contract_file_url);
-      const isNotarized = Boolean(psc.is_notarized);
+      const conceptId = psc.detailed_proposals?.concept_proposal_id;
+      const autofill = conceptId ? await fetchPscAutofillContext(req.lettersDb, conceptId) : null;
+      const letterDate = psc.created_at ? psc.created_at.split('T')[0] : todayInManila();
+      const title = autofill?.proposalTitle || psc.detailed_proposals?.concept_proposals?.title || 'Professional Service Contract';
+      const resolvedRecipientName = autofill?.studyLeader || recipientName;
+      const contractData = autofill?.contractData || {
+        contractNumber: `PSC-${psc.id.slice(0, 8).toUpperCase()}`,
+      };
+      const signatories = {
+        coordinator: autofill?.signatories?.coordinator || '',
+        director: autofill?.signatories?.director || '',
+        vicePresident: autofill?.signatories?.vicePresident || '',
+        firstParty: autofill?.signatories?.firstParty || '',
+        secondParty: resolvedRecipientName,
+      };
+      const stageInfo = resolvePscStage(psc);
+      const cleanStoredHtml = typeof psc.contract_file_url === 'string' && psc.contract_file_url.trim().startsWith('<')
+        ? applyPscStageMarker(psc.contract_file_url, 'CLEAN')
+        : '';
+      const renderedHtml = autofill
+        ? renderLetter({
+            templateCode: CODES.contract,
+            title,
+            recipient: autofill.proponent || user,
+            letterDate,
+            signatories,
+            signatures: {},
+            contractData,
+          })
+        : cleanStoredHtml;
+
       return res.json({
         success: true,
         data: {
           id: psc.id,
+          concept_proposal_id: conceptId,
           template_code: CODES.contract,
           issued_at: psc.created_at,
-          rendered_html: psc.contract_file_url,
-          is_notarized: isNotarized,
-          has_notarized_file: hasNotarizedFile,
-          notarized_status: isNotarized ? 'VERIFIED' : hasNotarizedFile ? 'PENDING_REVIEW' : 'AWAITING_UPLOAD',
+          rendered_html: renderedHtml,
+          is_notarized: Boolean(psc.is_notarized),
+          psc_stage: stageInfo.code,
+          psc_stage_label: stageInfo.label,
+          psc_stage_tone: stageInfo.tone,
+          can_proceed_to_inception: stageInfo.code === 'ACKNOWLEDGED',
           template_variables: {
-            title: psc.detailed_proposals?.concept_proposals?.title || 'Professional Service Contract',
-            recipientName,
-            contractData: {
-              contractNumber: `PSC-${psc.id.slice(0, 8).toUpperCase()}`,
-            },
+            title,
+            recipientName: resolvedRecipientName,
+            contractData,
           },
         },
       });
     }
 
     throw fail(404, 'Issued document not found.');
+  } catch (error) { next(error); }
+});
+
+router.post('/issued/:id/psc-status', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) throw fail(400, 'Invalid document ID.');
+
+    const psc = await single(req.lettersDb.from('professional_service_contracts')
+      .select('id,contract_file_url,is_notarized,created_at')
+      .eq('id', req.params.id).maybeSingle());
+    if (!psc) throw fail(404, 'Contract record not found.');
+
+    const current = resolvePscStage(psc);
+    if (current.code === 'ACKNOWLEDGED') {
+      throw fail(409, 'Contract is already acknowledged and cannot be reverted.');
+    }
+
+    const requestedInput = String(req.body?.status || req.body?.action || 'NEXT').toUpperCase().trim();
+    let targetStage = null;
+
+    if (['SIGNED_RECEIVED', 'RECEIVED', 'RECEIVE_SIGNED', 'MARK_RECEIVED'].includes(requestedInput)) {
+      targetStage = 'SIGNED_RECEIVED';
+    } else if (['ACKNOWLEDGED', 'NOTARIZED', 'PAGE_6', 'ACKNOWLEDGE', 'COMPLETE', 'VERIFIED'].includes(requestedInput)) {
+      targetStage = 'ACKNOWLEDGED';
+    } else if (requestedInput === 'NEXT' || requestedInput === 'ADVANCE') {
+      targetStage = current.code === 'AWAITING_SIGNED' ? 'SIGNED_RECEIVED' : 'ACKNOWLEDGED';
+    } else {
+      throw fail(400, 'Invalid PSC status transition.');
+    }
+
+    if (current.code === 'SIGNED_RECEIVED' && targetStage === 'AWAITING_SIGNED') {
+      throw fail(409, 'Contract status cannot be reverted.');
+    }
+
+    const nextIsNotarized = targetStage === 'ACKNOWLEDGED';
+    const nextUrl = applyPscStageMarker(psc.contract_file_url, targetStage);
+
+    const { data: updated, error: updateErr } = await req.lettersDb
+      .from('professional_service_contracts')
+      .update({
+        is_notarized: nextIsNotarized,
+        contract_file_url: nextUrl,
+      })
+      .eq('id', psc.id)
+      .select('id,contract_file_url,is_notarized,created_at')
+      .single();
+
+    if (updateErr) throw fail(503, `Could not update contract status: ${updateErr.message}`);
+
+    const stageInfo = resolvePscStage(updated);
+    res.json({
+      success: true,
+      message: `Contract status updated to ${stageInfo.label}.`,
+      data: {
+        id: updated.id,
+        is_notarized: Boolean(updated.is_notarized),
+        psc_stage: stageInfo.code,
+        psc_stage_label: stageInfo.label,
+        psc_stage_tone: stageInfo.tone,
+        can_proceed_to_inception: stageInfo.code === 'ACKNOWLEDGED',
+      },
+    });
   } catch (error) { next(error); }
 });
 
@@ -757,26 +908,32 @@ router.post('/issued/:id/verify-notarized', async (req, res, next) => {
       .select('id,contract_file_url,is_notarized,created_at')
       .eq('id', req.params.id).maybeSingle());
     if (!psc) throw fail(404, 'Contract record not found.');
-    if (!hasUploadedNotarizedPdf(psc.contract_file_url)) {
-      throw fail(400, 'No notarized contract PDF has been submitted for review yet.');
-    }
+
+    const cleanUrl = applyPscStageMarker(psc.contract_file_url, 'CLEAN');
 
     const { data: updated, error: updateErr } = await req.lettersDb
       .from('professional_service_contracts')
-      .update({ is_notarized: true })
+      .update({
+        is_notarized: true,
+        contract_file_url: cleanUrl,
+      })
       .eq('id', psc.id)
       .select('id,contract_file_url,is_notarized,created_at')
       .single();
     if (updateErr) throw fail(503, `Could not accept notarized contract: ${updateErr.message}`);
 
+    const stageInfo = resolvePscStage(updated);
     res.json({
       success: true,
-      message: 'Notarized contract accepted and verified.',
+      message: 'PSC Page 6 acknowledgement verified.',
       data: {
         id: updated.id,
         is_notarized: Boolean(updated.is_notarized),
-        has_notarized_file: true,
+        psc_stage: stageInfo.code,
+        psc_stage_label: stageInfo.label,
+        psc_stage_tone: stageInfo.tone,
         notarized_status: 'VERIFIED',
+        can_proceed_to_inception: true,
       },
     });
   } catch (error) { next(error); }

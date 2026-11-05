@@ -206,23 +206,14 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
       }
 
       const resolvedPdfUrl = await ensureSignedBudgetPdfUrl(db, alloc.budget_pdf_url, alloc.id);
-      const hasSignedDocument = Boolean(
-        resolvedPdfUrl && !String(resolvedPdfUrl).includes('placeholder.wmsu.edu.ph')
-      );
 
-      // Determine authoritative 3-stage reviewStatus:
-      // 1) 'PENDING'  -> Pending RPDU Approval
-      // 2) 'APPROVED' -> Approved — Awaiting Signed PDF (or Signed PDF uploaded awaiting RPDU verification)
-      // 3) 'SIGNED'   -> Signed LIB Uploaded (verified by RPDU via "Verify signed LIB")
+      // Determine authoritative 2-stage reviewStatus:
+      // 1) 'PENDING'  -> Pending RPDU Review
+      // 2) 'APPROVED' -> Accepted by RPDU (proponent may proceed to gather signatures in person)
       const isApprovedRecord = Boolean(
         alloc.is_approved || review?.status === 'APPROVED' || review?.status === 'SIGNED'
       );
-      let reviewStatus = 'PENDING';
-      if (review?.status === 'SIGNED' && hasSignedDocument) {
-        reviewStatus = 'SIGNED';
-      } else if (isApprovedRecord) {
-        reviewStatus = 'APPROVED';
-      }
+      const reviewStatus = isApprovedRecord ? 'APPROVED' : 'PENDING';
 
       const proponentFullName = user
         ? `${user.first_name || ''} ${user.last_name || ''}`.trim()
@@ -380,35 +371,13 @@ const reviewBudgetAllocation = async (req, res) => {
         : libTotal;
 
     // Step 8.2 Final Budget Sync Validator on APPROVE:
-    // Stage A (No signed PDF yet): Approve digital LIB schedule so proponent can gather physical signatures (must be <= En Banc ceiling)
-    // Stage B (Signed PDF uploaded): Verify signed LIB total matches digital schedule and is <= En Banc ceiling
-    const hasSignedDocument = Boolean(
-      alloc.budget_pdf_url && !String(alloc.budget_pdf_url).includes('placeholder.wmsu.edu.ph')
-    );
-
+    // Verify digital LIB schedule does not exceed the En Banc approved budget ceiling so proponent can gather physical signatures in person
     if (isApprove) {
       if (libTotal > resolvedEnBancAmount + 0.01) {
         return res.status(400).json({
           success: false,
           message: `Budget Validation Failed: Submitted Line-Item Budget total (₱${libTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}) exceeds the En Banc approved budget ceiling (₱${resolvedEnBancAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}).`,
         });
-      }
-
-      if (hasSignedDocument) {
-        if (resolvedSignedAmount > resolvedEnBancAmount + 0.01) {
-          return res.status(400).json({
-            success: false,
-            message: `Budget Validation Failed: Physically signed Project Line-Item total (₱${resolvedSignedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}) exceeds the En Banc approved budget ceiling (₱${resolvedEnBancAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}).`,
-          });
-        }
-
-        const signedVsScheduleDiff = Math.abs(resolvedSignedAmount - libTotal);
-        if (signedVsScheduleDiff >= 0.01) {
-          return res.status(400).json({
-            success: false,
-            message: `Budget Validation Failed: Physically signed Project Line-Item total (₱${resolvedSignedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}) does not match the digital Line-Item Budget schedule total (₱${libTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 })}).`,
-          });
-        }
       }
     }
 
@@ -443,10 +412,10 @@ const reviewBudgetAllocation = async (req, res) => {
 
     const nowIso = new Date().toISOString();
     const defaultRemarks = isApprove
-      ? `Budget allocation verified and approved (₱${resolvedSignedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}).`
+      ? `Budget allocation accepted (₱${resolvedSignedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}). Proponent may proceed to gather signatures in person.`
       : 'Budget allocation returned for revision. Please align the Line-Item Budget total with the En Banc approved deliberation amount and resubmit.';
 
-    const nextReviewStatus = isApprove ? (hasSignedDocument ? 'SIGNED' : 'APPROVED') : 'REJECTED';
+    const nextReviewStatus = isApprove ? 'APPROVED' : 'REJECTED';
     const reviewPayload = JSON.stringify({
       type: 'REVIEW',
       status: nextReviewStatus,
@@ -495,12 +464,12 @@ const reviewBudgetAllocation = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: isApprove
-        ? "Final Budget Sync verified. Line-Item Budget approved and routed for the University President's signature."
+        ? 'Line-Item Budget accepted. The proponent may now proceed to gather signatures in person.'
         : 'Budget allocation marked as rejected / revision requested.',
       data: {
         allocationId,
         isApproved: isApprove,
-        reviewStatus: isApprove ? (hasSignedDocument ? 'SIGNED' : 'APPROVED') : 'REJECTED',
+        reviewStatus: nextReviewStatus,
         reviewRemarks: remarks || defaultRemarks,
         reviewedAt: nowIso,
         reviewerName,

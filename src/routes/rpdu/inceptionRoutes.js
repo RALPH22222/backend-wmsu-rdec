@@ -298,6 +298,15 @@ router.get('/contracts', async (req, res, next) => {
 
     if (error) throw fail(503, `Unable to retrieve contracts: ${error.message}`);
 
+    // Only include proposals whose PSC has reached Acknowledged (Page 6 Complete) (is_notarized === true)
+    const { data: pscs } = await db.from('professional_service_contracts')
+      .select('id, detailed_proposal_id, is_notarized');
+    const acknowledgedDetailIds = new Set(
+      (pscs || [])
+        .filter((p) => Boolean(p.is_notarized))
+        .map((p) => String(p.detailed_proposal_id))
+    );
+
     // Query existing project_implementations to identify projects that already have an inception meeting
     const { data: implementations } = await db.from('project_implementations')
       .select('detailed_proposal_id, special_order_file_url, status');
@@ -327,6 +336,7 @@ router.get('/contracts', async (req, res, next) => {
     });
 
     const contracts = (details || [])
+      .filter((detail) => acknowledgedDetailIds.has(String(detail.id)))
       .map((detail, index) => {
         const prop = detail.concept_proposals;
         const proponent = prop?.users;

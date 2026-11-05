@@ -589,14 +589,14 @@ const renderContract = ({
         
         <div class="psc-signatures-grid">
           <div class="psc-signatory">
-            ${signatures.firstParty ? `<img class="psc-sig-img" src="${escapeHtml(signatures.firstParty)}" alt="Signature">` : '<div style="height: 14mm;"></div>'}
+            <div style="height: 14mm;"></div>
             <div class="psc-sig-line">${firstParty}</div>
             <p class="psc-sig-role">University President<br><strong>(First Party)</strong></p>
             <div class="psc-sig-date">Date: ________________________</div>
           </div>
 
           <div class="psc-signatory">
-            ${signatures.secondParty ? `<img class="psc-sig-img" src="${escapeHtml(signatures.secondParty)}" alt="Signature">` : '<div style="height: 14mm;"></div>'}
+            <div style="height: 14mm;"></div>
             <div class="psc-sig-line">${secondParty}</div>
             <p class="psc-sig-role">Study Leader<br><strong>(Second Party)</strong></p>
             <div class="psc-sig-date">Date: ________________________</div>
@@ -622,14 +622,14 @@ const renderContract = ({
         
         <div class="psc-signatures-grid">
           <div class="psc-signatory">
-            ${signatures.director ? `<img class="psc-sig-img" src="${escapeHtml(signatures.director)}" alt="Signature">` : '<div style="height: 14mm;"></div>'}
+            <div style="height: 14mm;"></div>
             <div class="psc-sig-line">${director}</div>
             <p class="psc-sig-role">Director, RDEC</p>
             <div class="psc-sig-date">Date: ________________________</div>
           </div>
 
           <div class="psc-signatory">
-            ${(signatures.vicePresident || signatures.coordinator) ? `<img class="psc-sig-img" src="${escapeHtml(signatures.vicePresident || signatures.coordinator)}" alt="Signature">` : '<div style="height: 14mm;"></div>'}
+            <div style="height: 14mm;"></div>
             <div class="psc-sig-line">${vicePresident || coordinator}</div>
             <p class="psc-sig-role">Vice President, RESEL</p>
             <div class="psc-sig-date">Date: ________________________</div>

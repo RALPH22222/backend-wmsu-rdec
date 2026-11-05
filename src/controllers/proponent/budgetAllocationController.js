@@ -577,18 +577,10 @@ const getBudgetAllocationByProposal = async (req, res) => {
     }
 
     const signedPdfUrl = await ensureSignedBudgetPdfUrl(db, alloc.budget_pdf_url, [detailedProposalId, detailedProposal.concept_proposal_id, detailedProposal.proponent_id].filter(Boolean));
-    const hasSignedPdf = Boolean(
-      signedPdfUrl && !String(signedPdfUrl).includes('placeholder.wmsu.edu.ph')
-    );
     const isApprovedRecord = Boolean(
       alloc.is_approved || review?.status === 'APPROVED' || review?.status === 'SIGNED'
     );
-    const resolvedReviewStatus =
-      review?.status === 'SIGNED' && hasSignedPdf
-        ? 'SIGNED'
-        : isApprovedRecord
-        ? 'APPROVED'
-        : 'PENDING';
+    const resolvedReviewStatus = isApprovedRecord ? 'APPROVED' : 'PENDING';
 
     return res.status(200).json({
       success: true,
