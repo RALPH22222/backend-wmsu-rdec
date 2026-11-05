@@ -372,6 +372,8 @@ const submitBudgetAllocation = async (req, res) => {
         year1: item.year1 || 0,
         year2: item.year2 || 0,
         total: item.total || 0,
+        ...(item.year1Frequency !== undefined ? { year1Frequency: Number(item.year1Frequency) } : {}),
+        ...(item.year2Frequency !== undefined ? { year2Frequency: Number(item.year2Frequency) } : {}),
         classType: item.classType,
         isStandard: Boolean(item.isStandard),
       });
@@ -556,6 +558,8 @@ const getBudgetAllocationByProposal = async (req, res) => {
             year1: Number(parsed.year1) || 0,
             year2: Number(parsed.year2) || 0,
             total: Number(parsed.total) || Number(item.amount) || 0,
+            ...(parsed.year1Frequency !== undefined ? { year1Frequency: Number(parsed.year1Frequency) } : {}),
+            ...(parsed.year2Frequency !== undefined ? { year2Frequency: Number(parsed.year2Frequency) } : {}),
             isStandard: Boolean(parsed.isStandard),
           });
         }

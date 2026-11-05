@@ -187,6 +187,8 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
               year1: Number(parsed.year1) || 0,
               year2: Number(parsed.year2) || 0,
               total: Number(parsed.total) || Number(item.amount) || 0,
+              ...(parsed.year1Frequency !== undefined ? { year1Frequency: Number(parsed.year1Frequency) } : {}),
+              ...(parsed.year2Frequency !== undefined ? { year2Frequency: Number(parsed.year2Frequency) } : {}),
               isStandard: Boolean(parsed.isStandard),
             });
           }
