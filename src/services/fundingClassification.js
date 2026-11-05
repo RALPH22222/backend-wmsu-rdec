@@ -7,7 +7,9 @@ const ASSESSMENT_FORMS = Object.freeze({
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const assessmentFormFor = (classification) => typeof classification === 'string' && Object.hasOwn(ASSESSMENT_FORMS, classification) ? ASSESSMENT_FORMS[classification] : null;
 
-const canSetFundingClassification = (row) => !rules.isClosed(row.status) && (!row.funding_classification || !(row.reviews || []).length);
+const canSetFundingClassification = (row) => !rules.isClosed(row.status) && (row.concept_proposal_id
+  ? !row.funding_classification
+  : (!row.funding_classification || !(row.reviews || []).length));
 
 const saveFundingClassification = async (db, proposalId, classification) => {
   const queries = require('./pipelineQueries');
@@ -16,6 +18,7 @@ const saveFundingClassification = async (db, proposalId, classification) => {
   if (!row) throw fail(404, 'Detailed proposal not found.');
   if (rules.isClosed(row.status)) throw fail(409, 'Funding classification is locked once technical review is closed.');
   if (row.funding_classification === classification) return queries.toRpduProposal(row);
+  if (row.concept_proposal_id && row.funding_classification) throw fail(409, 'Funding classification is locked after the AIHR routing decision.');
   if (!canSetFundingClassification(row)) throw fail(409, 'Funding classification cannot change after evaluators are assigned.');
   let update = db.from('detailed_proposals').update({ funding_classification: classification, updated_at: new Date().toISOString() })
     .eq('id', row.id).eq('status', row.status);

@@ -8,6 +8,7 @@ const { listReceivedExternalFundingRequests, getExternalFundingDocumentUrl } = r
 const { saveEvaluatorProfile } = require('../../services/evaluatorProfiles');
 const { refreshDocumentUrls } = require('../../services/pipelineStorage');
 const { saveFundingClassification } = require('../../services/fundingClassification');
+const outsourced = require('../../services/outsourcedProjects');
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -48,6 +49,18 @@ router.get('/proposals', async (req, res, next) => {
   try {
     const rows = await queries.listProposalGraphs(req.db);
     res.json({ success: true, data: await Promise.all(rows.map((row) => proposalData(req, queries.toRpduProposal(row)))) });
+  } catch (error) { next(error); }
+});
+
+router.get('/outsourced-projects', async (req, res, next) => {
+  try { res.json({ success: true, data: await refreshDocumentUrls(req.db, await outsourced.listOutsourcedProjects(req.db)) }); }
+  catch (error) { next(error); }
+});
+
+router.get('/outsourced-projects/:id', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    res.json({ success: true, data: await refreshDocumentUrls(req.db, await outsourced.getOutsourcedProject(req.db, req.params.id)) });
   } catch (error) { next(error); }
 });
 

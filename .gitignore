@@ -8,5 +8,6 @@
 !/sql/rpdu_steps_1_6.sql
 !/sql/rpdu_merge_guards.sql
 !/sql/record_technical_certificate_round1.sql
+!/sql/aihr_outsource_routing.sql
 .env
 AGENTS.md

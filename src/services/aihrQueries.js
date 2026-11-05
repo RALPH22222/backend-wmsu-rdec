@@ -19,7 +19,7 @@ const CONCEPT_SELECT = `
     logger:users!aihr_results_logged_by_fkey(first_name, middle_name, last_name, suffix)),
   en_banc:en_banc_decisions(id, outcome, note, deliberated_on, decided_by, decided_at,
     decider:users!en_banc_decisions_decided_by_fkey(first_name, middle_name, last_name, suffix)),
-  detail:detailed_proposals(id, technical_started_at, status, detailed_file_url, submitted_at, reviews:technical_reviews(id)),
+  detail:detailed_proposals(id, technical_started_at, status, funding_classification, detailed_file_url, submitted_at, reviews:technical_reviews(id)),
   letters:official_letters(id, template_code, recipient_id, issued_at, superseded_at, dispatch:template_variables->dispatch)
 `;
 
@@ -55,6 +55,7 @@ const factsOf = (row) => {
     screeningDecision: one(row.screening)?.decision || null,
     verdict: aihr?.verdict || null,
     outcome: enBanc?.outcome || null,
+    fundingClassification: detail?.funding_classification || null,
     detailedSubmitted: Boolean(detail) && !pipelineRules.isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL),
     hasDecision: Boolean(enBanc),
     technicalStarted: Boolean(detail && (detail.technical_started_at || (detail.reviews || []).length || detail.status !== 'PENDING_ASSIGNMENT')),
@@ -98,6 +99,7 @@ const toAihrConcept = (row) => {
       notice: noticeOf(row, proponent?.id),
     } : null,
     detailedProposal: facts.detailedSubmitted ? { id: detail.id, status: detail.status, submittedAt: detail.submitted_at, fileUrl: detail.detailed_file_url } : null,
+    fundingClassification: facts.fundingClassification,
     canLogVerdict: rules.canLogVerdict(facts).ok,
     canDeliberate: rules.canDeliberate(facts).ok,
   };

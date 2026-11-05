@@ -1,6 +1,5 @@
 const rules = require('./aihrRules');
 const queries = require('./aihrQueries');
-const { dispatchAihrPassNotice } = require('./aihrPassNotice');
 const { storeConceptFile, removeStoredFiles } = require('./pipelineStorage');
 const { dispatchEnBancNotice, retractEnBancNotice } = require('./enBancNotice');
 
@@ -21,31 +20,25 @@ const logVerdict = async (db, { conceptId, actorId, body, file }) => {
   const gate = rules.canLogVerdict(facts);
   if (!gate.ok) throw fail(409, gate.reason);
   const existing = one(row.aihr);
-  const input = rules.validateVerdictInput({ verdict: body?.verdict, score: body?.score, presentedOn: body?.presentedOn, remarks: body?.remarks, hasFile: Boolean(file) || Boolean(existing) });
+  const input = rules.validateVerdictInput({ verdict: body?.verdict, fundingClassification: body?.fundingClassification, score: body?.score, presentedOn: body?.presentedOn, remarks: body?.remarks, hasFile: Boolean(file) || Boolean(existing) });
   if (!input.ok) throw fail(400, input.errors[0], { errors: input.errors });
   if (body.presentedOn !== facts.invitation.event_date) throw fail(400, 'The presentation date must match the sent AIHR invitation.');
   const scoresheetUrl = file ? await storeConceptFile(db, row.id, 'aihr-scoresheet', file) : existing.scoresheet_file_url;
-  const now = new Date().toISOString();
-  const { error } = await db.from('aihr_results').upsert({
-    concept_proposal_id: row.id, verdict: body.verdict, score: input.score, presented_on: dateOrNull(body?.presentedOn),
-    remarks: typeof body?.remarks === 'string' ? body.remarks.trim() : '', scoresheet_file_url: scoresheetUrl, logged_by: actorId, updated_at: now,
-    ...(existing ? {} : { logged_at: now }),
-  }, { onConflict: 'concept_proposal_id' });
+  const { error } = await db.rpc('rpdu_record_aihr_verdict', {
+    concept_id: row.id,
+    actor_id: actorId,
+    verdict_value: body.verdict,
+    funding_classification_value: body.verdict === 'CONDITIONALLY_APPROVED' ? body.fundingClassification : null,
+    score_value: input.score,
+    presented_on_value: dateOrNull(body?.presentedOn),
+    remarks_value: typeof body?.remarks === 'string' ? body.remarks.trim() : '',
+    scoresheet_url_value: scoresheetUrl,
+  });
   if (error) {
     if (file) await removeStoredFiles(db, [scoresheetUrl]);
-    throw fail(['23505', '23514', '40P01'].includes(error.code) ? 409 : 503, `Unable to save the AIHR verdict: ${error.message}`);
+    throw fail(error.code === '42501' ? 403 : ['23505', '23514', '40P01'].includes(error.code) ? 409 : 503, `Unable to save the AIHR verdict: ${error.message}`);
   }
   let warning = input.warning;
-  if (body.verdict === 'PASS') {
-    try {
-      const fresh = await mustLoad(db, row.id);
-      const latest = one(fresh.aihr);
-      if (latest?.verdict === 'PASS') {
-        const delivery = await dispatchAihrPassNotice(db, { concept: { id: row.id, title: row.title, proponent_id: one(row.proponent)?.id }, result: latest, actorId });
-        warning = [warning, delivery.warning].filter(Boolean).join(' ') || null;
-      }
-    } catch (failure) { warning = `The outcome was saved, but its notice could not be issued: ${failure.message} Save the same outcome again to retry.`; }
-  }
   if (existing?.verdict === 'PASS' && (body.verdict !== existing.verdict || (body.remarks || '').trim() !== existing.remarks || dateOrNull(body.presentedOn) !== existing.presented_on)) warning = [warning, 'The earlier portal notice was superseded. A previously sent email cannot be recalled.'].filter(Boolean).join(' ');
   return { concept: queries.toAihrConcept(await mustLoad(db, row.id)), warning };
 };

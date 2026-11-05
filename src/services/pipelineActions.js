@@ -43,6 +43,7 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
   const row = await mustLoad(db, proposalId);
   if (!queries.technicalReviewReady(row)) throw fail(409, 'AIHR clearance and any required en banc approval are needed before technical review.');
   if (!row.funding_classification) throw fail(409, 'Set the proposal funding classification before assigning evaluators.');
+  if (row.funding_classification !== 'INSTITUTIONAL') throw fail(409, 'Outsourced proposals do not enter technical review.');
   const { data: candidate, error } = await db.from('users').select('id, role, department_id').eq('id', evaluatorId).maybeSingle();
   if (error) throw fail(503, `Unable to read the evaluator: ${error.message}`);
   if (!candidate) throw fail(404, 'Evaluator not found.');

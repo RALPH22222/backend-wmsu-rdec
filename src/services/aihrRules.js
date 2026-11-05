@@ -1,11 +1,13 @@
 // Pure AIHR / en banc rules: no I/O, no Supabase. Mirrors wmsu-rdec/src/lib/aihrMeta.ts vocabulary.
 const { localDate } = require('../utils/callWindow');
-const VERDICTS = Object.freeze(['PASS', 'CONDITIONALLY_APPROVED', 'FAIL']);
+const VERDICTS = Object.freeze(['CONDITIONALLY_APPROVED', 'FAIL']);
+const FUNDING_CLASSIFICATIONS = Object.freeze(['INSTITUTIONAL', 'OUTSOURCE']);
 const OUTCOMES = Object.freeze(['APPROVED_FOR_IMPLEMENTATION', 'NOT_APPROVED']);
 const STAGES = Object.freeze({
   AWAITING_DETAILED: 'AWAITING_DETAILED',
   AWAITING_AIHR: 'AWAITING_AIHR',
   AIHR_FAILED: 'AIHR_FAILED',
+  OUTSOURCED: 'OUTSOURCED',
   QUEUED_FOR_EN_BANC: 'QUEUED_FOR_EN_BANC',
   NOT_APPROVED: 'NOT_APPROVED',
   CLEARED: 'CLEARED',
@@ -19,8 +21,9 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /**
  * Detailed proposals are collected after screening, before AIHR (manual 3.4).
  */
-const stageFor = ({ screeningDecision, verdict, outcome, detailedSubmitted, technicalStarted }) => {
+const stageFor = ({ screeningDecision, verdict, outcome, fundingClassification, detailedSubmitted, technicalStarted }) => {
   if (screeningDecision !== 'PASS') return null;
+  if (verdict === 'CONDITIONALLY_APPROVED' && fundingClassification === 'OUTSOURCE') return STAGES.OUTSOURCED;
   if (technicalStarted) return STAGES.DETAILED_SUBMITTED;
   if (!detailedSubmitted && !verdict) return STAGES.AWAITING_DETAILED;
   if (!verdict) return STAGES.AWAITING_AIHR;
@@ -35,9 +38,9 @@ const stageFor = ({ screeningDecision, verdict, outcome, detailedSubmitted, tech
 const isClearedForDetailedSubmission = ({ screeningDecision, verdict, outcome }) =>
   screeningDecision === 'PASS' && verdict !== 'FAIL' && outcome !== 'NOT_APPROVED';
 
-const isClearedForTechnicalReview = ({ screeningDecision, verdict, outcome }) =>
-  screeningDecision === 'PASS' && (verdict === 'PASS' ||
-    (verdict === 'CONDITIONALLY_APPROVED' && outcome === 'APPROVED_FOR_IMPLEMENTATION'));
+const isClearedForTechnicalReview = ({ screeningDecision, verdict, outcome, fundingClassification }) =>
+  screeningDecision === 'PASS' && fundingClassification !== 'OUTSOURCE' && (verdict === 'PASS' ||
+    (verdict === 'CONDITIONALLY_APPROVED' && fundingClassification === 'INSTITUTIONAL' && outcome === 'APPROVED_FOR_IMPLEMENTATION'));
 
 const canManageInvitation = ({ screeningDecision, hasDecision, detailedSubmitted, technicalStarted }) => {
   if (screeningDecision !== 'PASS') return { ok: false, reason: 'Only concepts that passed preliminary screening can be logged' };
@@ -66,8 +69,9 @@ const canInviteProponent = (facts) => facts.verdict
   ? { ok: false, reason: 'The AIHR result is already recorded.' }
   : canManageInvitation(facts);
 
-const canDeliberate = ({ verdict, detailedSubmitted, technicalStarted }) => {
+const canDeliberate = ({ verdict, fundingClassification, detailedSubmitted, technicalStarted }) => {
   if (verdict !== 'CONDITIONALLY_APPROVED') return { ok: false, reason: 'Only conditionally approved proposals go to en banc deliberation' };
+  if (fundingClassification === 'OUTSOURCE') return { ok: false, reason: 'Outsourced proposals end in the university workflow' };
   if (technicalStarted) return { ok: false, reason: 'Technical review has already started' };
   if (!detailedSubmitted) return { ok: false, reason: 'Collect the detailed proposal before deliberation' };
   return { ok: true };
@@ -84,9 +88,11 @@ const isBlank = (raw) => raw == null || (typeof raw === 'string' && raw.trim() =
 const isValidDate = (raw) => isBlank(raw) || (typeof raw === 'string' && DATE_RE.test(raw) && !Number.isNaN(Date.parse(raw)) && new Date(raw).toISOString().slice(0, 10) === raw);
 const trimmed = (value) => (typeof value === 'string' ? value.trim() : '');
 
-const validateVerdictInput = ({ verdict, score, presentedOn, remarks, hasFile }) => {
+const validateVerdictInput = ({ verdict, fundingClassification, score, presentedOn, remarks, hasFile }) => {
   const errors = [];
   if (!VERDICTS.includes(verdict)) errors.push('Choose an AIHR verdict');
+  if (verdict === 'CONDITIONALLY_APPROVED' && !FUNDING_CLASSIFICATIONS.includes(fundingClassification)) errors.push('Choose Institutional or Outsource for a conditionally approved proposal');
+  if (verdict === 'FAIL' && fundingClassification) errors.push('Failed proposals cannot have a funding classification');
   const parsed = parseScore(score);
   if (Number.isNaN(parsed) || (parsed !== null && (parsed < 0 || parsed > MAX_SCORE))) errors.push('Score must be a number from 0 to 100');
   if (!isValidDate(presentedOn)) errors.push('Presentation date must be a valid date (YYYY-MM-DD)');
@@ -111,6 +117,6 @@ const validateDeliberationInput = ({ outcome, note, deliberatedOn }) => {
 module.exports = {
   canManageInvitation, canInviteProponent, invitationGate,
   isValidDate,
-  VERDICTS, OUTCOMES, STAGES, QUALIFYING_SCORE, MAX_SCORE, MAX_REMARKS,
+  VERDICTS, FUNDING_CLASSIFICATIONS, OUTCOMES, STAGES, QUALIFYING_SCORE, MAX_SCORE, MAX_REMARKS,
   stageFor, isClearedForDetailedSubmission, isClearedForTechnicalReview, canLogVerdict, canDeliberate, validateVerdictInput, validateDeliberationInput,
 };

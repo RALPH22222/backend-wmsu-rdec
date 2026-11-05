@@ -12,6 +12,7 @@ const STATUS = Object.freeze({
   APPROVED: 'APPROVED',
   REJECTED: 'REJECTED',
   FORWARDED_TO_REO: 'FORWARDED_TO_REO',
+  OUTSOURCED: 'OUTSOURCED',
 });
 
 const ALLOWED_TRANSITIONS = Object.freeze({
@@ -21,10 +22,11 @@ const ALLOWED_TRANSITIONS = Object.freeze({
   APPROVED: ['FORWARDED_TO_REO'],
   REJECTED: [],
   FORWARDED_TO_REO: [],
+  OUTSOURCED: [],
 });
 
 // "Closed" = the review is over: no assignment changes, rounds closed, revision checks locked (once REJECTED or forwarded).
-const CLOSED_STATUSES = new Set([STATUS.APPROVED, STATUS.REJECTED, STATUS.FORWARDED_TO_REO]);
+const CLOSED_STATUSES = new Set([STATUS.APPROVED, STATUS.REJECTED, STATUS.FORWARDED_TO_REO, STATUS.OUTSOURCED]);
 const isClosed = (status) => CLOSED_STATUSES.has(status);
 
 const RECOMMENDATIONS = Object.freeze(['APPROVAL', 'MINOR_MODIFICATIONS', 'MAJOR_MODIFICATIONS', 'DISAPPROVAL']);
@@ -157,7 +159,7 @@ const blindCodeFor = ({ id, submitted_at }) => {
   return `TR-${year}-${String(id).replace(/-/g, '').slice(0, 6).toUpperCase()}`;
 };
 
-const CLOSED_ROUND_STATUSES = new Set([STATUS.REVISION_REQUESTED, STATUS.APPROVED, STATUS.REJECTED, STATUS.FORWARDED_TO_REO]);
+const CLOSED_ROUND_STATUSES = new Set([STATUS.REVISION_REQUESTED, STATUS.APPROVED, STATUS.REJECTED, STATUS.FORWARDED_TO_REO, STATUS.OUTSOURCED]);
 const isRoundClosed = (status, round, currentRound) => round < currentRound || CLOSED_ROUND_STATUSES.has(status);
 
 const canCheckRevision = (status) =>

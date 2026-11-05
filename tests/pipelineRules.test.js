@@ -181,12 +181,13 @@ test('FORWARDED_TO_REO is reachable only from APPROVED and closes everything', (
   assert.equal(rules.canTransition('FORWARDED_TO_REO', 'APPROVED'), false);
   assert.equal(rules.isTerminal('FORWARDED_TO_REO'), true);
   assert.equal(rules.isTerminal('APPROVED'), false, 'APPROVED now has one outgoing transition');
-  for (const status of ['APPROVED', 'REJECTED', 'FORWARDED_TO_REO']) assert.equal(rules.isClosed(status), true, status);
+  for (const status of ['APPROVED', 'REJECTED', 'FORWARDED_TO_REO', 'OUTSOURCED']) assert.equal(rules.isClosed(status), true, status);
   for (const status of ['PENDING_ASSIGNMENT', 'UNDER_REVIEW', 'REVISION_REQUESTED']) assert.equal(rules.isClosed(status), false, status);
   assert.equal(rules.canAssignEvaluator({ proposal: proposal({ status: 'APPROVED' }), reviews: [], candidate: evaluator() }).reason, 'Assignment is closed');
   assert.equal(rules.canAssignEvaluator({ proposal: proposal({ status: 'FORWARDED_TO_REO' }), reviews: [], candidate: evaluator() }).reason, 'Assignment is closed');
   assert.equal(rules.canUnassign({ proposalStatus: 'APPROVED', submissionCount: 0, invitationIssued: false }).reason, 'Assignment is closed');
   assert.equal(rules.isRoundClosed('FORWARDED_TO_REO', 2, 2), true);
+  assert.equal(rules.isTerminal('OUTSOURCED'), true);
   assert.deepEqual(rules.canCheckRevision('UNDER_REVIEW'), { ok: true });
   assert.deepEqual(rules.canCheckRevision('APPROVED'), { ok: true });
   assert.equal(rules.canCheckRevision('REJECTED').reason, 'Revision checks are locked once the proposal is closed');

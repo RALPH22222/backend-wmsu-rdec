@@ -62,11 +62,12 @@ test('detailed upload still rejects a different owner, failed screening, and clo
 });
 
 test('technical review clearance requires screening and qualifying AIHR/en banc results', () => {
-  const graph = (verdict, outcome, decision = 'PASS') => ({ concept: { screening: { decision }, aihr: { verdict }, en_banc: { outcome } } });
+  const graph = (verdict, outcome, decision = 'PASS', fundingClassification = null) => ({ funding_classification: fundingClassification, concept: { screening: { decision }, aihr: { verdict }, en_banc: { outcome } } });
   assert.equal(queries.technicalReviewReady(graph(null, null)), false);
   assert.equal(queries.technicalReviewReady(graph('CONDITIONALLY_APPROVED', null)), false);
   assert.equal(queries.technicalReviewReady(graph('CONDITIONALLY_APPROVED', 'NOT_APPROVED')), false);
   assert.equal(queries.technicalReviewReady(graph('PASS', null)), true);
-  assert.equal(queries.technicalReviewReady(graph('CONDITIONALLY_APPROVED', 'APPROVED_FOR_IMPLEMENTATION')), true);
+  assert.equal(queries.technicalReviewReady(graph('CONDITIONALLY_APPROVED', 'APPROVED_FOR_IMPLEMENTATION', 'PASS', 'INSTITUTIONAL')), true);
+  assert.equal(queries.technicalReviewReady(graph('CONDITIONALLY_APPROVED', 'APPROVED_FOR_IMPLEMENTATION', 'PASS', 'OUTSOURCE')), false);
   assert.equal(queries.technicalReviewReady(graph('PASS', null, 'FAIL')), false);
 });

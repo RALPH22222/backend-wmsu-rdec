@@ -47,6 +47,7 @@ const loadProposalGraph = async (db, id) =>
 
 const listProposalGraphs = async (db, { ids, proponentId } = {}) => {
   let query = db.from('detailed_proposals').select(GRAPH_SELECT).order('submitted_at', { ascending: false }).order('id');
+  if (!ids && !proponentId) query = query.neq('status', rules.STATUS.OUTSOURCED);
   if (ids) query = query.in('id', ids);
   if (proponentId) query = query.eq('proponent_id', proponentId);
   return (await run(query, 'proposals')) || [];
@@ -72,7 +73,7 @@ const listEvaluators = async (db) => {
 const listMyReviewIds = async (db, userId) =>
   (await run(db.from('technical_reviews').select('id, detailed_proposal_id').eq('evaluator_id', userId), 'your reviews')) || [];
 
-const MY_CONCEPTS_SELECT = 'id, title, screening:preliminary_screenings!inner(decision, reviewed_at), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url, status, reviews:technical_reviews(id)), letters:official_letters(id, template_code, recipient_id, superseded_at)';
+const MY_CONCEPTS_SELECT = 'id, title, screening:preliminary_screenings!inner(decision, reviewed_at), aihr:aihr_results(verdict), en_banc:en_banc_decisions(outcome), detail:detailed_proposals(id, detailed_file_url, status, funding_classification, reviews:technical_reviews(id)), letters:official_letters(id, template_code, recipient_id, superseded_at)';
 
 /** The en banc notice letter addressed to the proponent (any recipient when `proponentId` is not given), or null. */
 const noticeLetterIdFor = (concept, proponentId) => many(concept.letters)
@@ -86,6 +87,7 @@ const splitConcepts = (concepts, proponentId = null) => {
     const detail = one(concept.detail);
     const facts = {
       screeningDecision: one(concept.screening)?.decision || null, verdict: one(concept.aihr)?.verdict || null, outcome: one(concept.en_banc)?.outcome || null,
+      fundingClassification: detail?.funding_classification || null,
       detailedSubmitted: Boolean(detail) && !rules.isPlaceholderUrl(detail.detailed_file_url, process.env.SUPABASE_URL),
       // Same rule as aihrQueries.factsOf: once a panel exists or the status moved on, the concept is in technical review.
       technicalStarted: Boolean(detail && (many(detail.reviews).length || (detail.status && detail.status !== 'PENDING_ASSIGNMENT'))),
@@ -160,7 +162,7 @@ const manuscriptUrlOf = (row) => (rules.isPlaceholderUrl(row.detailed_file_url, 
 const technicalReviewReady = (row) => {
   if (row.external_funding_request_id) return Boolean(one(row.external)?.cleared_at);
   const concept = one(row.concept);
-  return aihrRules.isClearedForTechnicalReview({ screeningDecision: one(concept?.screening)?.decision, verdict: one(concept?.aihr)?.verdict, outcome: one(concept?.en_banc)?.outcome });
+  return aihrRules.isClearedForTechnicalReview({ screeningDecision: one(concept?.screening)?.decision, verdict: one(concept?.aihr)?.verdict, outcome: one(concept?.en_banc)?.outcome, fundingClassification: row.funding_classification });
 };
 
 const base = (row) => ({
@@ -169,6 +171,7 @@ const base = (row) => ({
     screeningDecision: one(one(row.concept)?.screening)?.decision,
     verdict: one(one(row.concept)?.aihr)?.verdict,
     outcome: one(one(row.concept)?.en_banc)?.outcome,
+    fundingClassification: row.funding_classification,
     detailedSubmitted: Boolean(manuscriptUrlOf(row)),
   }) : null,
   id: row.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || one(row.external)?.title || 'Untitled proposal',
