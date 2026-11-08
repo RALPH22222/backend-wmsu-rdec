@@ -1,5 +1,9 @@
 const supabase = require('../../config/supabase');
 const { randomUUID } = require('node:crypto');
+const {
+  normalizeLibItems, categoryFor, resolveCeiling, checkCeiling, canSaveBudget, metadataRow,
+} = require('../../services/budgetRules');
+const { blindCodeFor } = require('../../services/pipelineRules');
 
 const isUuid = (str) => {
   return typeof str === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(str);
@@ -77,383 +81,138 @@ const uploadBudgetPdf = async (db, detailedProposalId, pdfFile, savedUrl, allowe
   return data.signedUrl;
 };
 
+const STALE_BUDGET = 'The budget changed. Reload and try again';
+
+const sameInstant = (a, b) => a === b || (Boolean(a) && Boolean(b) && Date.parse(a) === Date.parse(b));
+
+const isReviewRow = (row) => {
+  try { return JSON.parse(row.description)?.type === 'REVIEW'; } catch { return false; }
+};
+
+/** A detailed proposal by its own id, or the newest one of a concept id. Never creates one. */
+const resolveDetailedProposal = async (db, proposalId) => {
+  const direct = await db.from('detailed_proposals').select('id, proponent_id, concept_proposal_id').eq('id', proposalId).maybeSingle();
+  if (direct.error) throw direct.error;
+  if (direct.data) return direct.data;
+  const byConcept = await db.from('detailed_proposals').select('id, proponent_id, concept_proposal_id')
+    .eq('concept_proposal_id', proposalId).order('updated_at', { ascending: false });
+  if (byConcept.error) throw byConcept.error;
+  return byConcept.data?.[0] || null;
+};
+
+/** The stored item row's JSON, in the key order pscDocx/memoRoutes/proposalTracking have always read. */
+const itemRowDescription = (item) => JSON.stringify({
+  id: item.id,
+  description: item.description,
+  year1: item.year1,
+  year2: item.year2,
+  total: item.total,
+  ...(item.year1Frequency !== undefined ? { year1Frequency: item.year1Frequency } : {}),
+  ...(item.year2Frequency !== undefined ? { year2Frequency: item.year2Frequency } : {}),
+  classType: item.classType,
+  isStandard: item.isStandard,
+});
+
 /**
- * Submit / Update Line-Item Budget Allocation in Supabase PostgreSQL
+ * POST /api/proponent/budget-allocations (RPDU/ADMIN): save the Line-Item Budget of a detailed proposal.
+ * Compare-and-set on budget_allocations.updated_at; the REVIEW row is carried over verbatim.
  */
 const submitBudgetAllocation = async (req, res) => {
   try {
-    const userId = req.user?.id;
-    if (!userId) {
-      return res.status(401).json({ success: false, message: 'Unauthorized. Proponent session required.' });
+    const db = req.db || supabase.admin;
+    const { proposalId, libItems, metadata = {}, expectedUpdatedAt } = req.body || {};
+    if (!isUuid(proposalId)) throw fail(400, 'proposalId is required');
+
+    const detail = await resolveDetailedProposal(db, proposalId);
+    if (!detail) throw fail(404, 'Proposal not found.');
+    const detailedProposalId = detail.id;
+    const conceptProposalId = detail.concept_proposal_id || null;
+
+    const { data: existing, error: existingError } = await db.from('budget_allocations')
+      .select('id, is_approved, updated_at, budget_pdf_url').eq('detailed_proposal_id', detailedProposalId).maybeSingle();
+    if (existingError) throw existingError;
+    const saveGate = canSaveBudget({ isApproved: Boolean(existing?.is_approved) });
+    if (!saveGate.ok) throw fail(409, saveGate.reason);
+    if (expectedUpdatedAt !== undefined && !sameInstant(expectedUpdatedAt ?? null, existing?.updated_at ?? null)) {
+      throw fail(409, STALE_BUDGET);
     }
 
-    const db = supabase.admin || req.scopedSupabase || supabase;
-    const { data: actor, error: actorError } = await db.from('users').select('role').eq('id', userId).maybeSingle();
-    if (actorError) throw actorError;
-    if (!['PROPONENT', 'RPDU', 'ADMIN'].includes(actor?.role)) throw fail(403, 'Proponent, RPDU or ADMIN access required.');
-    const isStaff = ['RPDU', 'ADMIN'].includes(actor.role);
-    const {
-      proposalId,
-      totalLineItemAmount,
-      libItems = [],
-      metadata = {},
-      pdfFile = null,
-    } = req.body || {};
-
-    const hasExplicitProposal = proposalId !== undefined && proposalId !== null && proposalId !== '';
-    if (hasExplicitProposal && !isUuid(proposalId)) throw fail(400, 'Invalid proposal ID.');
-    let authorizedDetail = null;
-    let authorizedConcept = null;
-    if (hasExplicitProposal) {
-      const detail = await db.from('detailed_proposals').select('id, concept_proposal_id, proponent_id').eq('id', proposalId).maybeSingle();
-      if (detail.error) throw detail.error;
-      authorizedDetail = detail.data;
-      if (authorizedDetail) {
-        if (!isStaff && authorizedDetail.proponent_id !== userId) throw fail(404, 'Proposal not found.');
-      } else {
-        const concept = await db.from('concept_proposals').select('id, proponent_id').eq('id', proposalId).maybeSingle();
-        if (concept.error) throw concept.error;
-        authorizedConcept = concept.data;
-        if (!authorizedConcept || (!isStaff && authorizedConcept.proponent_id !== userId)) throw fail(404, 'Proposal not found.');
-      }
-    }
-
-    const totalAmount = Number(totalLineItemAmount) || 0;
-
-    const defaultDocUrl = 'https://placeholder.wmsu.edu.ph/documents/budget-allocation-document.pdf';
-
-    // 2. Resolve or Create detailed_proposals row
-    let detailedProposalId = null;
-    let conceptProposalId = null;
-
-    if (isUuid(proposalId)) {
-      // Check if proposalId is directly a detailed_proposals ID
-      const directDp = authorizedDetail;
-
-      if (directDp) {
-        detailedProposalId = directDp.id;
-        conceptProposalId = directDp.concept_proposal_id;
-      } else {
-        // Check if proposalId is a concept_proposals ID
-        const cp = authorizedConcept;
-
-        if (cp) {
-          conceptProposalId = cp.id;
-          const { data: existingDp } = await db
-            .from('detailed_proposals')
-            .select('id')
-            .eq('concept_proposal_id', cp.id)
-            .maybeSingle();
-
-          if (existingDp) {
-            detailedProposalId = existingDp.id;
-          } else {
-            const { data: newDp, error: newDpErr } = await db
-              .from('detailed_proposals')
-              .insert({
-                concept_proposal_id: cp.id,
-                proponent_id: cp.proponent_id || userId,
-                status: 'PENDING_ASSIGNMENT',
-                current_round: 1,
-                detailed_file_url: defaultDocUrl,
-              })
-              .select('id')
-              .single();
-
-            if (newDpErr) throw newDpErr;
-            detailedProposalId = newDp.id;
-          }
-        }
-      }
-    }
-
-    // With no explicit proposal, preserve the existing latest-own-proposal workflow.
-    if (!detailedProposalId) {
-      const { data: userCp } = await db
-        .from('concept_proposals')
-        .select('id')
-        .eq('proponent_id', userId)
-        .order('submitted_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (userCp) {
-        conceptProposalId = userCp.id;
-        const { data: dp } = await db
-          .from('detailed_proposals')
-          .select('id')
-          .eq('concept_proposal_id', userCp.id)
-          .maybeSingle();
-
-        if (dp) {
-          detailedProposalId = dp.id;
-        } else {
-          const { data: newDp, error: dpErr } = await db
-            .from('detailed_proposals')
-            .insert({
-              concept_proposal_id: userCp.id,
-              proponent_id: userId,
-              status: 'PENDING_ASSIGNMENT',
-              current_round: 1,
-              detailed_file_url: defaultDocUrl,
-            })
-            .select('id')
-            .single();
-
-          if (dpErr) throw dpErr;
-          detailedProposalId = newDp.id;
-        }
-      } else {
-        // Get an active or available call for proposal to satisfy foreign key
-        let { data: targetCall } = await db
-          .from('call_for_proposals')
-          .select('id')
-          .eq('status', 'OPEN')
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (!targetCall) {
-          const { data: fallbackCall } = await db
-            .from('call_for_proposals')
-            .select('id')
-            .order('created_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-          targetCall = fallbackCall;
-        }
-
-        if (!targetCall?.id) {
-          throw new Error('No Call for Proposals found in database to associate with this budget allocation.');
-        }
-
-        // Ensure title uniqueness against concept_proposals_title_unique index
-        const baseTitle = (metadata?.title || 'Institutional Research Line-Item Budget').trim();
-        let candidateTitle = baseTitle;
-        let counter = 1;
-        while (true) {
-          const { data: existingTitle } = await db
-            .from('concept_proposals')
-            .select('id')
-            .ilike('title', candidateTitle)
-            .maybeSingle();
-          if (!existingTitle) break;
-          candidateTitle = `${baseTitle} (${counter++})`;
-        }
-
-        const { data: createdCp, error: cpErr } = await db
-          .from('concept_proposals')
-          .insert({
-            call_id: targetCall.id,
-            proponent_id: userId,
-            title: candidateTitle,
-            research_agenda: 'EDUCATION',
-            proposed_budget: totalAmount,
-            status: 'SUBMITTED',
-            endorsement_file_url: defaultDocUrl,
-            concept_paper_file_url: defaultDocUrl,
-          })
-          .select('id')
-          .single();
-
-        if (cpErr) throw cpErr;
-        conceptProposalId = createdCp.id;
-
-        const { data: newDp, error: dpErr } = await db
-          .from('detailed_proposals')
-          .insert({
-            concept_proposal_id: createdCp.id,
-            proponent_id: userId,
-            status: 'PENDING_ASSIGNMENT',
-            current_round: 1,
-            detailed_file_url: defaultDocUrl,
-          })
-          .select('id')
-          .single();
-
-        if (dpErr) throw dpErr;
-        detailedProposalId = newDp.id;
-      }
-    }
-
-    const { data: resolvedDetail, error: resolvedError } = await db.from('detailed_proposals')
-      .select('id, proponent_id, concept_proposal_id').eq('id', detailedProposalId).maybeSingle();
-    if (resolvedError) throw resolvedError;
-    if (!resolvedDetail || (!isStaff && resolvedDetail.proponent_id !== userId)) throw fail(404, 'Proposal not found.');
-
-    // Storage is reached only after proposal ownership and the saved allocation are resolved.
-    const { data: existingAlloc, error: existingAllocError } = await db
-      .from('budget_allocations')
-      .select('id, budget_pdf_url, is_approved')
-      .eq('detailed_proposal_id', detailedProposalId)
-      .maybeSingle();
-    if (existingAllocError) throw existingAllocError;
-    const allowedBudgetIds = [detailedProposalId, conceptProposalId, resolvedDetail.proponent_id].filter(Boolean);
-    const budgetPdfUrl = pdfFile ? await uploadBudgetPdf(db, detailedProposalId, pdfFile, existingAlloc?.budget_pdf_url, allowedBudgetIds) : null;
-
-    let allocationId = existingAlloc?.id;
-    const isExplicitlyRemovingPdf = Object.prototype.hasOwnProperty.call(req.body, 'pdfFile') && req.body.pdfFile === null;
-    const finalPdfUrl = isExplicitlyRemovingPdf
-      ? null
-      : budgetPdfUrl || existingAlloc?.budget_pdf_url || null;
-    const preserveApproved = Boolean(existingAlloc?.is_approved);
-
-    // Preserve any existing REVIEW record if already approved by RPDU
-    let existingReviewDescription = null;
-    const isUploadingNewPdf = Boolean(
-      pdfFile && typeof pdfFile.dataUrl === 'string' && pdfFile.dataUrl.startsWith('data:')
-    );
-    if (existingAlloc?.id) {
-      const { data: existingOtherRows = [] } = await db
-        .from('budget_line_items')
-        .select('description')
-        .eq('budget_allocation_id', existingAlloc.id)
-        .eq('category', 'OTHER');
-
-      for (const r of existingOtherRows) {
-        try {
-          const p = JSON.parse(r.description);
-          if (p.type === 'REVIEW') {
-            if (isUploadingNewPdf || isExplicitlyRemovingPdf) {
-              p.status = 'APPROVED';
-            }
-            existingReviewDescription = JSON.stringify(p);
-          }
-        } catch {}
-      }
-    }
-
-    if (existingAlloc) {
-      const { error: updErr } = await db
-        .from('budget_allocations')
-        .update({
-          total_approved_amount: totalAmount,
-          budget_pdf_url: finalPdfUrl,
-          is_approved: preserveApproved,
-        })
-        .eq('id', existingAlloc.id);
-
-      if (updErr) throw updErr;
-    } else {
-      const { data: newAlloc, error: insErr } = await db
-        .from('budget_allocations')
-        .insert({
-          detailed_proposal_id: detailedProposalId,
-          total_approved_amount: totalAmount,
-          budget_pdf_url: finalPdfUrl,
-          is_approved: false,
-        })
-        .select('id')
-        .single();
-
-      if (insErr) throw insErr;
-      allocationId = newAlloc.id;
-    }
-
-    // 4. Upsert budget_line_items
-    // Delete previous items for this allocation to ensure clean overwrite
-    await db.from('budget_line_items').delete().eq('budget_allocation_id', allocationId);
-
-    const itemsToInsert = [];
-
-    // Map each standard/custom line item to valid budget_category enum:
-    // PS -> 'PERSONNEL'
-    // MOOE -> 'MAINTENANCE'
-    // EO -> 'EQUIPMENT'
-    for (const item of libItems) {
-      const classType = String(item.classType || '').toUpperCase();
-      let category = 'MAINTENANCE';
-      if (classType === 'PS') category = 'PERSONNEL';
-      else if (classType === 'EO') category = 'EQUIPMENT';
-
-      const payloadDesc = JSON.stringify({
-        id: item.id,
-        description: item.description,
-        year1: item.year1 || 0,
-        year2: item.year2 || 0,
-        total: item.total || 0,
-        ...(item.year1Frequency !== undefined ? { year1Frequency: Number(item.year1Frequency) } : {}),
-        ...(item.year2Frequency !== undefined ? { year2Frequency: Number(item.year2Frequency) } : {}),
-        classType: item.classType,
-        isStandard: Boolean(item.isStandard),
-      });
-
-      itemsToInsert.push({
-        budget_allocation_id: allocationId,
-        category,
-        description: payloadDesc,
-        amount: Number(item.total) || 0,
-      });
-    }
-
-    // Include METADATA row with category 'OTHER'
-    itemsToInsert.push({
-      budget_allocation_id: allocationId,
-      category: 'OTHER',
-      description: JSON.stringify({
-        type: 'METADATA',
-        projectDuration: metadata.projectDuration || '1 Year',
-        studyLeader: metadata.studyLeader || '',
-        coResearchers: Array.isArray(metadata.coResearchers) ? metadata.coResearchers : [],
-        projectStaff: Array.isArray(metadata.projectStaff)
-          ? metadata.projectStaff
-          : (typeof metadata.projectStaff === 'string' && metadata.projectStaff.trim() ? [metadata.projectStaff.trim()] : []),
-        compensationType: metadata.compensationType || 'Honoraria',
-        implementingDepartment: metadata.implementingDepartment || '',
-        title: metadata.title || '',
-      }),
-      amount: 0,
-    });
-
-    if (preserveApproved && existingReviewDescription) {
-      itemsToInsert.push({
-        budget_allocation_id: allocationId,
-        category: 'OTHER',
-        description: existingReviewDescription,
-        amount: 0,
-      });
-    }
-
-    if (itemsToInsert.length > 0) {
-      const { error: linesErr } = await db.from('budget_line_items').insert(itemsToInsert);
-      if (linesErr) throw linesErr;
-    }
-
-    // 5. Preserve original En Banc / Concept Proposal approved budget in concept_proposals.proposed_budget
-    // Only backfill proposed_budget if it was previously null or zero so Step 8.2 Final Budget Sync Validator
-    // can detect discrepancies between the En Banc approved budget and the submitted Line-Item Budget.
+    const { items, total } = normalizeLibItems(libItems);
+    let concept = null;
     if (conceptProposalId) {
-      const { data: existingCp } = await db
-        .from('concept_proposals')
-        .select('id, proposed_budget')
-        .eq('id', conceptProposalId)
-        .maybeSingle();
-
-      const hasExistingApprovedBudget = existingCp && Number(existingCp.proposed_budget) > 0;
-      await db
-        .from('concept_proposals')
-        .update({
-          ...(hasExistingApprovedBudget ? {} : { proposed_budget: totalAmount }),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', conceptProposalId);
+      const { data, error } = await db.from('concept_proposals').select('id, proposed_budget').eq('id', conceptProposalId).maybeSingle();
+      if (error) throw error;
+      concept = data;
     }
+    // call_for_proposals has no per-project cap column yet, so the call contributes nothing.
+    const ceilingCheck = checkCeiling(total, resolveCeiling({ proposedBudget: concept?.proposed_budget, callMax: null }));
+    if (!ceilingCheck.ok) throw fail(400, ceilingCheck.reason);
+
+    if (!existing) {
+      // The first save opens the budget, which follows the Certificate of Technical Review.
+      const { data: clearance, error: clearanceError } = await db.from('technical_clearances')
+        .select('id').eq('detailed_proposal_id', detailedProposalId).maybeSingle();
+      if (clearanceError) throw clearanceError;
+      if (!clearance) throw fail(409, 'Issue the Certificate of Technical Review first');
+    }
+
+    const nowIso = new Date().toISOString();
+    let allocation;
+    if (existing) {
+      const { data, error } = await db.from('budget_allocations')
+        .update({ total_approved_amount: total, updated_at: nowIso })
+        .eq('id', existing.id).eq('updated_at', existing.updated_at)
+        .select('id, updated_at');
+      if (error) throw error;
+      if (!data || data.length === 0) throw fail(409, STALE_BUDGET);
+      [allocation] = data;
+    } else {
+      const { data, error } = await db.from('budget_allocations')
+        .insert({ detailed_proposal_id: detailedProposalId, total_approved_amount: total, is_approved: false, updated_at: nowIso })
+        .select('id, updated_at').single();
+      if (error?.code === '23505') throw fail(409, STALE_BUDGET);
+      if (error) throw error;
+      allocation = data;
+    }
+    const allocationId = allocation.id;
+
+    let reviewRow = null;
+    if (existing) {
+      const { data: otherRows, error } = await db.from('budget_line_items').select('description')
+        .eq('budget_allocation_id', allocationId).eq('category', 'OTHER');
+      if (error) throw error;
+      reviewRow = (otherRows || []).find(isReviewRow) || null;
+    }
+
+    const { error: deleteError } = await db.from('budget_line_items').delete().eq('budget_allocation_id', allocationId);
+    if (deleteError) throw deleteError;
+    const rows = [
+      ...items.map((item) => ({
+        budget_allocation_id: allocationId,
+        category: categoryFor(item.classType),
+        description: itemRowDescription(item),
+        amount: item.total,
+      })),
+      { budget_allocation_id: allocationId, category: 'OTHER', description: JSON.stringify(metadataRow(metadata)), amount: 0 },
+      ...(reviewRow ? [{ budget_allocation_id: allocationId, category: 'OTHER', description: reviewRow.description, amount: 0 }] : []),
+    ];
+    const { error: linesError } = await db.from('budget_line_items').insert(rows);
+    if (linesError) throw linesError;
 
     return res.status(200).json({
       success: true,
-      message: 'Project Line-Item Budget allocation submitted and saved to database successfully.',
+      message: 'Line-Item Budget saved.',
       data: {
         allocationId,
         detailedProposalId,
         conceptProposalId,
-        totalLineItemAmount: totalAmount,
-        status: 'submitted',
-        budgetPdfUrl: finalPdfUrl,
-        itemsCount: libItems.length,
+        totalLineItemAmount: total,
+        updatedAt: allocation.updated_at || nowIso,
+        itemsCount: items.length,
       },
     });
   } catch (err) {
-    if (!err.status) console.error('Failed to submit budget allocation to database:', err);
+    if (!err.status) console.error('Failed to save budget allocation:', err);
     return res.status(err.status || 500).json({
       success: false,
       message: err.status ? err.message : 'Failed to record budget allocation in database.',
@@ -462,8 +221,100 @@ const submitBudgetAllocation = async (req, res) => {
   }
 };
 
+/** The allocation object the proponent reads (detail and list), or null when none exists. */
+const loadAllocationView = async (db, detailedProposal) => {
+  const { data: allocs, error: aErr } = await db
+    .from('budget_allocations')
+    .select('*')
+    .eq('detailed_proposal_id', detailedProposal.id)
+    .order('created_at', { ascending: false });
+  if (aErr) throw aErr;
+  const alloc = allocs && allocs.length > 0 ? allocs[0] : null;
+  if (!alloc) return null;
+
+  const { data: lineItems, error: lErr } = await db
+    .from('budget_line_items')
+    .select('*')
+    .eq('budget_allocation_id', alloc.id);
+  if (lErr) throw lErr;
+
+  let metadata = null;
+  let review = null;
+  const reconstructedLibItems = [];
+
+  for (const item of lineItems || []) {
+    try {
+      const parsed = JSON.parse(item.description);
+      if (parsed.type === 'METADATA') {
+        metadata = {
+          projectDuration: parsed.projectDuration || '1 Year',
+          studyLeader: parsed.studyLeader || '',
+          coResearchers: parsed.coResearchers || [],
+          projectStaff: Array.isArray(parsed.projectStaff)
+            ? parsed.projectStaff
+            : (typeof parsed.projectStaff === 'string' && parsed.projectStaff.trim() ? [parsed.projectStaff.trim()] : []),
+          compensationType: parsed.compensationType || 'Honoraria',
+          implementingDepartment: parsed.implementingDepartment || '',
+          title: parsed.title || '',
+        };
+      } else if (parsed.type === 'REVIEW') {
+        review = {
+          status: parsed.status || (alloc.is_approved ? 'APPROVED' : 'PENDING'),
+          remarks: parsed.remarks || '',
+          reviewedAt: parsed.reviewedAt || null,
+          reviewerName: parsed.reviewerName || 'RPDU Officer',
+        };
+      } else {
+        reconstructedLibItems.push({
+          id: parsed.id || item.id,
+          classType: parsed.classType || (item.category === 'PERSONNEL' ? 'PS' : item.category === 'EQUIPMENT' ? 'EO' : 'MOOE'),
+          description: parsed.description || item.description,
+          year1: Number(parsed.year1) || 0,
+          year2: Number(parsed.year2) || 0,
+          total: Number(parsed.total) || Number(item.amount) || 0,
+          ...(parsed.year1Frequency !== undefined ? { year1Frequency: Number(parsed.year1Frequency) } : {}),
+          ...(parsed.year2Frequency !== undefined ? { year2Frequency: Number(parsed.year2Frequency) } : {}),
+          isStandard: Boolean(parsed.isStandard),
+        });
+      }
+    } catch {
+      reconstructedLibItems.push({
+        id: item.id,
+        classType: item.category === 'PERSONNEL' ? 'PS' : item.category === 'EQUIPMENT' ? 'EO' : 'MOOE',
+        description: item.description,
+        year1: Number(item.amount) || 0,
+        year2: 0,
+        total: Number(item.amount) || 0,
+        isStandard: false,
+      });
+    }
+  }
+
+  const signedPdfUrl = await ensureSignedBudgetPdfUrl(db, alloc.budget_pdf_url, [detailedProposal.id, detailedProposal.concept_proposal_id, detailedProposal.proponent_id].filter(Boolean));
+  const isApprovedRecord = Boolean(
+    alloc.is_approved || review?.status === 'APPROVED' || review?.status === 'SIGNED'
+  );
+  const resolvedReviewStatus = isApprovedRecord ? 'APPROVED' : review?.status === 'REOPENED' ? 'REOPENED' : 'PENDING';
+
+  return {
+    allocationId: alloc.id,
+    detailedProposalId: alloc.detailed_proposal_id,
+    totalApprovedAmount: alloc.total_approved_amount,
+    isApproved: isApprovedRecord,
+    reviewStatus: resolvedReviewStatus,
+    reviewRemarks: review?.remarks || '',
+    reviewedAt: review?.reviewedAt || null,
+    reviewerName: review?.reviewerName || null,
+    budgetPdfUrl: signedPdfUrl,
+    createdAt: alloc.created_at,
+    updatedAt: alloc.updated_at || null,
+    metadata,
+    libItems: reconstructedLibItems,
+  };
+};
+
 /**
- * Retrieve saved budget allocation by proposal ID
+ * Retrieve saved budget allocation by proposal ID (the owner, RPDU or ADMIN)
  */
 const getBudgetAllocationByProposal = async (req, res) => {
   try {
@@ -473,30 +324,7 @@ const getBudgetAllocationByProposal = async (req, res) => {
     }
 
     const db = supabase.admin || req.scopedSupabase || supabase;
-    let detailedProposal = null;
-
-    if (isUuid(proposalId)) {
-      const { data: directDp } = await db
-        .from('detailed_proposals')
-        .select('id, proponent_id, concept_proposal_id')
-        .eq('id', proposalId)
-        .maybeSingle();
-
-      if (directDp) {
-        detailedProposal = directDp;
-      } else {
-        const { data: cpDps } = await db
-          .from('detailed_proposals')
-          .select('id, proponent_id, concept_proposal_id')
-          .eq('concept_proposal_id', proposalId)
-          .order('updated_at', { ascending: false });
-
-        if (cpDps && cpDps.length > 0) {
-          detailedProposal = cpDps[0];
-        }
-      }
-    }
-
+    const detailedProposal = isUuid(proposalId) ? await resolveDetailedProposal(db, proposalId) : null;
     if (!detailedProposal) {
       return res.status(200).json({ success: true, data: null });
     }
@@ -505,100 +333,8 @@ const getBudgetAllocationByProposal = async (req, res) => {
       if (error) throw error;
       if (!['RPDU', 'ADMIN'].includes(actor?.role)) return res.status(200).json({ success: true, data: null });
     }
-    const detailedProposalId = detailedProposal.id;
 
-    const { data: allocs, error: aErr } = await db
-      .from('budget_allocations')
-      .select('*')
-      .eq('detailed_proposal_id', detailedProposalId)
-      .order('created_at', { ascending: false });
-
-    const alloc = allocs && allocs.length > 0 ? allocs[0] : null;
-
-    if (aErr || !alloc) {
-      return res.status(200).json({ success: true, data: null });
-    }
-
-    const { data: lineItems = [] } = await db
-      .from('budget_line_items')
-      .select('*')
-      .eq('budget_allocation_id', alloc.id);
-
-    let metadata = null;
-    let review = null;
-    const reconstructedLibItems = [];
-
-    for (const item of lineItems) {
-      try {
-        const parsed = JSON.parse(item.description);
-        if (parsed.type === 'METADATA') {
-          metadata = {
-            projectDuration: parsed.projectDuration || '1 Year',
-            studyLeader: parsed.studyLeader || '',
-            coResearchers: parsed.coResearchers || [],
-            projectStaff: Array.isArray(parsed.projectStaff)
-              ? parsed.projectStaff
-              : (typeof parsed.projectStaff === 'string' && parsed.projectStaff.trim() ? [parsed.projectStaff.trim()] : []),
-            compensationType: parsed.compensationType || 'Honoraria',
-            implementingDepartment: parsed.implementingDepartment || '',
-            title: parsed.title || '',
-          };
-        } else if (parsed.type === 'REVIEW') {
-          review = {
-            status: parsed.status || (alloc.is_approved ? 'APPROVED' : 'PENDING'),
-            remarks: parsed.remarks || '',
-            reviewedAt: parsed.reviewedAt || null,
-            reviewerName: parsed.reviewerName || 'RPDU Officer',
-          };
-        } else {
-          reconstructedLibItems.push({
-            id: parsed.id || item.id,
-            classType: parsed.classType || (item.category === 'PERSONNEL' ? 'PS' : item.category === 'EQUIPMENT' ? 'EO' : 'MOOE'),
-            description: parsed.description || item.description,
-            year1: Number(parsed.year1) || 0,
-            year2: Number(parsed.year2) || 0,
-            total: Number(parsed.total) || Number(item.amount) || 0,
-            ...(parsed.year1Frequency !== undefined ? { year1Frequency: Number(parsed.year1Frequency) } : {}),
-            ...(parsed.year2Frequency !== undefined ? { year2Frequency: Number(parsed.year2Frequency) } : {}),
-            isStandard: Boolean(parsed.isStandard),
-          });
-        }
-      } catch {
-        reconstructedLibItems.push({
-          id: item.id,
-          classType: item.category === 'PERSONNEL' ? 'PS' : item.category === 'EQUIPMENT' ? 'EO' : 'MOOE',
-          description: item.description,
-          year1: Number(item.amount) || 0,
-          year2: 0,
-          total: Number(item.amount) || 0,
-          isStandard: false,
-        });
-      }
-    }
-
-    const signedPdfUrl = await ensureSignedBudgetPdfUrl(db, alloc.budget_pdf_url, [detailedProposalId, detailedProposal.concept_proposal_id, detailedProposal.proponent_id].filter(Boolean));
-    const isApprovedRecord = Boolean(
-      alloc.is_approved || review?.status === 'APPROVED' || review?.status === 'SIGNED'
-    );
-    const resolvedReviewStatus = isApprovedRecord ? 'APPROVED' : 'PENDING';
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        allocationId: alloc.id,
-        detailedProposalId: alloc.detailed_proposal_id,
-        totalApprovedAmount: alloc.total_approved_amount,
-        isApproved: isApprovedRecord,
-        reviewStatus: resolvedReviewStatus,
-        reviewRemarks: review?.remarks || '',
-        reviewedAt: review?.reviewedAt || null,
-        reviewerName: review?.reviewerName || null,
-        budgetPdfUrl: signedPdfUrl,
-        createdAt: alloc.created_at,
-        metadata,
-        libItems: reconstructedLibItems,
-      },
-    });
+    return res.status(200).json({ success: true, data: await loadAllocationView(db, detailedProposal) });
   } catch (err) {
     console.error('Failed to retrieve budget allocation:', err);
     return res.status(500).json({
@@ -610,7 +346,7 @@ const getBudgetAllocationByProposal = async (req, res) => {
 };
 
 /**
- * List proponent's budget allocations
+ * GET /api/proponent/budget-allocations: one entry per detailed proposal of the caller, newest submission first.
  */
 const getMyBudgetAllocations = async (req, res) => {
   try {
@@ -620,22 +356,31 @@ const getMyBudgetAllocations = async (req, res) => {
     }
 
     const db = supabase.admin || req.scopedSupabase || supabase;
-    const { data: dps } = await db
+    const { data: dps, error } = await db
       .from('detailed_proposals')
-      .select('id, concept_proposal_id, concept:concept_proposals(id, title, call_id)')
-      .eq('proponent_id', userId);
-
+      .select('id, proponent_id, concept_proposal_id, submitted_at, concept:concept_proposals(id, title)')
+      .eq('proponent_id', userId)
+      .order('submitted_at', { ascending: false });
+    if (error) throw error;
     if (!dps || dps.length === 0) {
       return res.status(200).json({ success: true, data: [] });
     }
 
-    const dpIds = dps.map((d) => d.id);
-    const { data: allocs = [] } = await db
-      .from('budget_allocations')
-      .select('*')
-      .in('detailed_proposal_id', dpIds);
+    const { data: clearances, error: cErr } = await db
+      .from('technical_clearances')
+      .select('detailed_proposal_id')
+      .in('detailed_proposal_id', dps.map((d) => d.id));
+    if (cErr) throw cErr;
+    const cleared = new Set((clearances || []).map((c) => c.detailed_proposal_id));
 
-    return res.status(200).json({ success: true, data: allocs });
+    const data = await Promise.all(dps.map(async (dp) => ({
+      detailedProposalId: dp.id,
+      code: blindCodeFor(dp),
+      title: dp.concept?.title || '',
+      hasClearance: cleared.has(dp.id),
+      allocation: await loadAllocationView(db, dp),
+    })));
+    return res.status(200).json({ success: true, data });
   } catch (err) {
     console.error('Failed to list budget allocations:', err);
     return res.status(500).json({ success: false, message: 'Failed to retrieve budget allocations.', error: err.message });

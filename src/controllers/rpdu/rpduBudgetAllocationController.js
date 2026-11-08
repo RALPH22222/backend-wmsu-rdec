@@ -1,4 +1,7 @@
 const supabase = require('../../config/supabase');
+const { resolveCeiling, canReopenBudget, projectDurationLabel } = require('../../services/budgetRules');
+const { blindCodeFor } = require('../../services/pipelineRules');
+const { fullName } = require('../../services/pipelineQueries');
 
 const SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 365 * 5; // 5 years
 
@@ -213,7 +216,7 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
       const isApprovedRecord = Boolean(
         alloc.is_approved || review?.status === 'APPROVED' || review?.status === 'SIGNED'
       );
-      const reviewStatus = isApprovedRecord ? 'APPROVED' : 'PENDING';
+      const reviewStatus = isApprovedRecord ? 'APPROVED' : review?.status === 'REOPENED' ? 'REOPENED' : 'PENDING';
 
       const proponentFullName = user
         ? `${user.first_name || ''} ${user.last_name || ''}`.trim()
@@ -244,7 +247,8 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
         conceptProposalId: cp?.id || null,
         proposalCode: cp?.code || (cp?.id ? `CP-2026-${cp.id.substring(0, 8).toUpperCase()}` : `PROP-${alloc.id.substring(0, 8).toUpperCase()}`),
         proposalTitle: cp?.title || metadata?.title || 'Institutional Research Proposal',
-        callBudgetCap: 500000,
+        // call_for_proposals has no per-project cap column yet, so the call contributes nothing.
+        callBudgetCap: resolveCeiling({ proposedBudget: cp?.proposed_budget, callMax: null }),
         proponentId: propId,
         proponentName: proponentFullName,
         proponentEmail: user?.email || '',
@@ -266,6 +270,7 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
         reviewerName: review?.reviewerName || null,
         budgetPdfUrl: resolvedPdfUrl || null,
         createdAt: alloc.created_at,
+        updatedAt: alloc.updated_at || null,
         libItems: reconstructedLibItems,
         metadata: metadata || {
           projectDuration: '1 Year',
@@ -293,6 +298,68 @@ const getBudgetAllocationsForRpdu = async (req, res) => {
     return res.status(200).json({ success: true, data });
   } catch (err) {
     console.error('Unhandled error in getBudgetAllocationsForRpdu:', err);
+    return res.status(500).json({ success: false, message: 'Internal server error', error: err.message });
+  }
+};
+
+/**
+ * GET /api/rpdu/budget-allocations/eligible
+ * Cleared detailed proposals (a technical_clearances row, a concept proposal) that have no
+ * budget_allocations row yet: the proposals RPDU still has to prepare a Line-Item Budget for.
+ * Newest clearance first.
+ */
+const getEligibleBudgetProposals = async (req, res) => {
+  try {
+    const db = supabase.admin || req.scopedSupabase || supabase;
+    const read = async (query) => {
+      const { data, error } = await query;
+      if (error) throw error;
+      return data || [];
+    };
+
+    const clearances = await read(db.from('technical_clearances')
+      .select('detailed_proposal_id, issued_at')
+      .order('issued_at', { ascending: false }));
+    const clearedIds = [...new Set(clearances.map((c) => c.detailed_proposal_id).filter(Boolean))];
+    if (clearedIds.length === 0) return res.status(200).json({ success: true, data: [] });
+
+    const [proposals, allocations] = await Promise.all([
+      read(db.from('detailed_proposals').select('id, concept_proposal_id, proponent_id, submitted_at, duration_months').in('id', clearedIds)),
+      read(db.from('budget_allocations').select('detailed_proposal_id').in('detailed_proposal_id', clearedIds)),
+    ]);
+    const allocated = new Set(allocations.map((a) => a.detailed_proposal_id));
+    const byId = new Map(proposals.filter((d) => d.concept_proposal_id && !allocated.has(d.id)).map((d) => [d.id, d]));
+    const pending = clearedIds.map((id) => byId.get(id)).filter(Boolean);
+    if (pending.length === 0) return res.status(200).json({ success: true, data: [] });
+
+    const [concepts, proponents] = await Promise.all([
+      read(db.from('concept_proposals').select('id, title, proposed_budget').in('id', [...new Set(pending.map((d) => d.concept_proposal_id))])),
+      read(db.from('users')
+        .select('id, first_name, middle_name, last_name, suffix, college_department, departments:department_id(name)')
+        .in('id', [...new Set(pending.map((d) => d.proponent_id).filter(Boolean))])),
+    ]);
+    const conceptOf = new Map(concepts.map((c) => [c.id, c]));
+    const proponentOf = new Map(proponents.map((u) => [u.id, u]));
+
+    const data = pending.map((dp) => {
+      const concept = conceptOf.get(dp.concept_proposal_id) || {};
+      const proponent = proponentOf.get(dp.proponent_id) || null;
+      const dept = Array.isArray(proponent?.departments) ? proponent.departments[0] : proponent?.departments;
+      const durationMonths = dp.duration_months === null || dp.duration_months === undefined ? null : Number(dp.duration_months);
+      return {
+        detailedProposalId: dp.id,
+        code: blindCodeFor({ id: dp.id, submitted_at: dp.submitted_at }),
+        title: concept.title || '',
+        proponentName: fullName(proponent),
+        department: dept?.name || proponent?.college_department || '',
+        durationMonths,
+        projectDuration: projectDurationLabel(durationMonths),
+        ceiling: resolveCeiling({ proposedBudget: concept.proposed_budget, callMax: null }),
+      };
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    console.error('Unhandled error in getEligibleBudgetProposals:', err);
     return res.status(500).json({ success: false, message: 'Internal server error', error: err.message });
   }
 };
@@ -397,6 +464,7 @@ const reviewBudgetAllocation = async (req, res) => {
       .from('budget_allocations')
       .update({
         is_approved: isApprove,
+        updated_at: new Date().toISOString(),
       })
       .eq('id', allocationId);
 
@@ -485,8 +553,92 @@ const reviewBudgetAllocation = async (req, res) => {
   }
 };
 
+/**
+ * POST /api/rpdu/budget-allocations/:allocationId/reopen
+ * Reopen an accepted budget so RPDU can edit it again; refused once the contract is notarized.
+ */
+const reopenBudgetAllocation = async (req, res) => {
+  try {
+    const { allocationId } = req.params;
+    const db = supabase.admin;
+
+    const { data: alloc, error: allocErr } = await db
+      .from('budget_allocations')
+      .select('id, detailed_proposal_id, is_approved')
+      .eq('id', allocationId)
+      .maybeSingle();
+    if (allocErr) throw allocErr;
+    if (!alloc) return res.status(404).json({ success: false, message: 'Budget allocation not found.' });
+
+    const { data: contracts, error: contractErr } = await db
+      .from('professional_service_contracts')
+      .select('is_notarized')
+      .eq('detailed_proposal_id', alloc.detailed_proposal_id);
+    if (contractErr) throw contractErr;
+    const gate = canReopenBudget({
+      isApproved: Boolean(alloc.is_approved),
+      contractNotarized: (contracts || []).some((c) => c.is_notarized === true),
+    });
+    if (!gate.ok) return res.status(409).json({ success: false, message: gate.reason });
+
+    const nowIso = new Date().toISOString();
+    // Compare-and-set: only the request that still sees the budget accepted reopens it.
+    const { data: reopened, error: updErr } = await db
+      .from('budget_allocations')
+      .update({ is_approved: false, updated_at: nowIso })
+      .eq('id', alloc.id)
+      .eq('is_approved', true)
+      .select('id');
+    if (updErr) throw updErr;
+    if (!reopened || reopened.length === 0) {
+      return res.status(409).json({ success: false, message: canReopenBudget({ isApproved: false }).reason });
+    }
+
+    const { data: actor } = await db.from('users').select('first_name, last_name').eq('id', req.user.id).maybeSingle();
+    const reopenedByName = `${actor?.first_name || ''} ${actor?.last_name || ''}`.trim() || 'RPDU Officer';
+    // A reopened budget is no longer routed for the President's signature (pscDocx and the RPDU view read this flag).
+    const reopening = {
+      status: 'REOPENED', reopenedAt: nowIso, reopenedBy: req.user.id, reopenedByName,
+      routedForPresidentSignature: false, routedAt: null,
+    };
+
+    const { data: otherLines, error: linesErr } = await db
+      .from('budget_line_items')
+      .select('id, description')
+      .eq('budget_allocation_id', alloc.id)
+      .eq('category', 'OTHER');
+    if (linesErr) throw linesErr;
+    let reviewLine = null;
+    let review = null;
+    for (const line of otherLines || []) {
+      try {
+        const parsed = JSON.parse(line.description);
+        if (parsed?.type === 'REVIEW') { reviewLine = line; review = parsed; break; }
+      } catch {}
+    }
+
+    const { error: reviewErr } = reviewLine
+      ? await db.from('budget_line_items').update({ description: JSON.stringify({ ...review, ...reopening }) }).eq('id', reviewLine.id)
+      : await db.from('budget_line_items').insert({
+          budget_allocation_id: alloc.id,
+          category: 'OTHER',
+          description: JSON.stringify({ type: 'REVIEW', ...reopening }),
+          amount: 0,
+        });
+    if (reviewErr) throw reviewErr;
+
+    const [data] = await fetchEnrichedAllocations(db, alloc.id);
+    return res.status(200).json({ success: true, message: 'Line-Item Budget reopened for editing.', data });
+  } catch (err) {
+    console.error('Unhandled error in reopenBudgetAllocation:', err);
+    return res.status(500).json({ success: false, message: 'Internal server error', error: err.message });
+  }
+};
+
 module.exports = {
   getBudgetAllocationsForRpdu,
+  getEligibleBudgetProposals,
   getBudgetAllocationById,
   reviewBudgetAllocation,
+  reopenBudgetAllocation,
 };

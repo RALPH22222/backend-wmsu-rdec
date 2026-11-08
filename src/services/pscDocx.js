@@ -86,29 +86,6 @@ const fetchPscAutofillContext = async (db, conceptId) => {
     budgetAlloc = allocRow || null;
   }
 
-  // Fallback: if this proposal has no direct budget_allocations row yet (e.g., demo PSC proposal),
-  // pull the proponent's latest submitted/approved budget_allocations record.
-  if (!budgetAlloc && concept.proponent_id) {
-    const { data: propDetails = [] } = await db
-      .from('detailed_proposals')
-      .select('id')
-      .eq('proponent_id', concept.proponent_id);
-
-    const propDetailIds = (propDetails || []).map((d) => d.id);
-    if (propDetailIds.length > 0) {
-      const { data: propAllocs = [] } = await db
-        .from('budget_allocations')
-        .select('id, detailed_proposal_id, total_approved_amount, is_approved, budget_pdf_url, created_at')
-        .in('detailed_proposal_id', propDetailIds)
-        .order('is_approved', { ascending: false })
-        .order('created_at', { ascending: false });
-
-      if (propAllocs && propAllocs.length > 0) {
-        budgetAlloc = propAllocs[0];
-      }
-    }
-  }
-
   if (budgetAlloc?.id) {
     const { data: lineRows = [] } = await db
       .from('budget_line_items')

@@ -164,6 +164,21 @@ Agency In-House Review (AIHR) verdicts and en banc deliberation for concepts tha
 | `PUT` | `/api/aihr/concepts/:id/deliberation` | RPDU, ADMIN | Records or changes the en banc decision for a conditionally approved concept (`{ outcome, note?, deliberatedOn? }`, outcome `APPROVED_FOR_IMPLEMENTATION` / `NOT_APPROVED`). `APPROVED_FOR_IMPLEMENTATION` issues (or replaces) the `EN_BANC_NOTICE` letter to the proponent and emails it when SMTP is configured, with the portal link built on `FRONTEND_URL`; `NOT_APPROVED` retracts the portal copy; the top-level `warning` reports email delivery or that an emailed notice was recalled |
 | `DELETE` | `/api/aihr/concepts/:id/deliberation` | RPDU, ADMIN | Withdraws the en banc decision while no detailed proposal has been submitted; retracts the `EN_BANC_NOTICE` portal copy first, and `warning` notes when that notice had already been emailed |
 
+### Budget (step 8)
+
+RPDU prepares the Line-Item Budget (LIB) for a proposal after its technical clearance; the proponent only reads it. Every route requires a Supabase Bearer token.
+
+| Method | Endpoint | Role | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/proponent/budget-allocations` | RPDU, ADMIN | Saves the LIB for a proposal (`{ proposalId, libItems, metadata?, expectedUpdatedAt? }`); totals are recomputed on the server; 400 over the ceiling, 409 when accepted or changed meanwhile |
+| `GET` | `/api/proponent/budget-allocations` | Any signed-in proponent (own) | One entry per own detailed proposal, `allocation` null when no LIB exists yet |
+| `GET` | `/api/proponent/budget-allocations/proposal/:id` | Owner, RPDU, ADMIN | The LIB of one detailed proposal (`data: null` for any other caller) |
+| `GET` | `/api/rpdu/budget-allocations` | RPDU, ADMIN | Every LIB with proponent and proposal details |
+| `GET` | `/api/rpdu/budget-allocations/eligible` | RPDU, ADMIN | Cleared proposals (technical clearance issued, concept on file) with no LIB yet, newest clearance first: code, title, proponent, department, duration and ceiling |
+| `GET` | `/api/rpdu/budget-allocations/:id` | RPDU, ADMIN | One LIB |
+| `POST` | `/api/rpdu/budget-allocations/:id/review` | RPDU, ADMIN | Accepts or rejects the LIB (`{ decision, remarks?, … }`) |
+| `POST` | `/api/rpdu/budget-allocations/:id/reopen` | RPDU, ADMIN | Reopens an accepted LIB for editing; 409 once the contract is notarized |
+
 ---
 
 

@@ -100,6 +100,19 @@ test('autofill falls back to the LIB derivation when no period is set', async ()
   assert.match(ctx.contractData.startDate, /^\d{4}-\d{2}-\d{2}$/);
 });
 
+test('PSC autofill no longer borrows another proposal\'s allocation', async () => {
+  const otherDetail = '33333333-3333-4333-8333-333333333333';
+  state.tables.detailed_proposals.push({ id: otherDetail, concept_proposal_id: 'other-concept', proponent_id: 'owner' });
+  state.tables.budget_allocations[0].detailed_proposal_id = otherDetail;
+  const ctx = await fetchPscAutofillContext(db, conceptId);
+  assert.equal(ctx.budgetAlloc, null, 'the other proposal\'s approved allocation is not used');
+  assert.equal(ctx.budgetSource, 'CONCEPT_PROPOSAL');
+  assert.equal(ctx.isBudgetApproved, false);
+  assert.equal(ctx.finalApprovedBudget, 150000, 'the amount comes from proposed_budget');
+  assert.equal(ctx.contractData.contractAmount, '150000');
+  assert.equal(state.reads.includes('budget_line_items'), false, 'no line items are read without an allocation');
+});
+
 let server;
 let base;
 before(async () => {
