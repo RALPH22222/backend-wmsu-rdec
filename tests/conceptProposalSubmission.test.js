@@ -67,6 +67,25 @@ test('validated submission uses backend insert and binds ownership to the authen
   assert.equal(uploads.length, 2);
   assert.equal(writes[0].college_memo_file_url, null);
   assert.match(writes[0].endorsement_file_url, /endorsement-/);
+  assert.deepEqual(writes[0].research_agendas, ['HEALTH']);
+});
+
+test('multiple agendas survive submission without truncation, while the first remains compatible with older readers', async () => {
+  const agendas = ['Artificial Intelligence & Digital Transformation', 'Health, Wellness & Bio-prospecting', 'Environmental Conservation & Biodiversity'];
+  const { res, writes } = await runSubmission({ body: { title: 'Cross-disciplinary research', research_agendas: JSON.stringify([...agendas, agendas[0]]) } });
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(writes[0].research_agendas, agendas);
+  assert.equal(writes[0].research_agenda, 'TECHNOLOGY');
+  assert.equal(writes[0].custom_research_agenda, agendas[0]);
+});
+
+test('invalid agenda lists are rejected before any file upload or proposal insert', async () => {
+  for (const value of [null, [], [{}], 'not json', '{}', '[]', '[null]', '[123]', '[" "]', JSON.stringify(['x'.repeat(256)]), '"Health"']) {
+    const { res, writes, uploads } = await runSubmission({ body: { title: 'Invalid agenda research', research_agendas: value, research_agenda: 'HEALTH' } });
+    assert.equal(res.statusCode, 400, value);
+    assert.equal(writes.length, 0);
+    assert.equal(uploads.length, 0);
+  }
 });
 
 test('backend insert remains inaccessible without proponent eligibility', async () => {

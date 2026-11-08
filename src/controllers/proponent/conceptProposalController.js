@@ -57,6 +57,8 @@ const checkConceptProposalTitle = async (req, res, next) => {
  * Valid values for PostgreSQL enum agenda_category:
  * ('AGRICULTURE', 'HEALTH', 'EDUCATION', 'TECHNOLOGY', 'ENVIRONMENT', 'OTHER')
  */
+const { parseResearchAgendas } = require('../../services/researchAgendas');
+
 const VALID_AGENDA_CATEGORIES = [
   'AGRICULTURE',
   'HEALTH',
@@ -133,8 +135,9 @@ const submitConceptProposal = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'The selected submission window is no longer open. Refresh the page before submitting.' });
     }
     const rawTitle = typeof title === 'string' ? title.trim() : '';
-    const rawAgenda = research_agenda || researchAgenda;
-    const rawCustomAgenda = (custom_research_agenda || customResearchAgenda || '').trim();
+    const legacyAgenda = research_agenda || researchAgenda;
+    const customAgenda = custom_research_agenda || customResearchAgenda;
+    const rawCustomAgenda = typeof customAgenda === 'string' ? customAgenda.trim() : '';
 
     // ==========================================
     // 1. Title Validation & Character Limits
@@ -188,15 +191,16 @@ const submitConceptProposal = async (req, res, next) => {
     // ==========================================
     // 3. Research Agenda Mapping
     // ==========================================
-    if (!rawAgenda) {
-      return res.status(400).json({
-        success: false,
-        message: 'Research agenda category is required.',
-      });
+    const agendaInput = req.body.research_agendas !== undefined ? req.body.research_agendas : req.body.researchAgendas;
+    let agendas;
+    try {
+      agendas = parseResearchAgendas(agendaInput, rawCustomAgenda || legacyAgenda);
+    } catch (error) {
+      return res.status(400).json({ success: false, message: error.message });
     }
-
+    const rawAgenda = agendaInput === undefined ? legacyAgenda : agendas[0];
     const { category: mappedAgenda, custom: mappedCustom } = mapResearchAgenda(rawAgenda);
-    let finalCustomAgenda = rawCustomAgenda || mappedCustom || null;
+    let finalCustomAgenda = (agendaInput === undefined ? rawCustomAgenda : '') || mappedCustom || null;
     if (finalCustomAgenda && finalCustomAgenda.length > 255) {
       finalCustomAgenda = finalCustomAgenda.slice(0, 255);
     }
@@ -269,6 +273,7 @@ const submitConceptProposal = async (req, res, next) => {
       proponent_id: userId,
       title: rawTitle,
       research_agenda: mappedAgenda,
+      research_agendas: agendas,
       custom_research_agenda: finalCustomAgenda,
       proposed_budget: budgetValue,
       concept_paper_file_url: finalConceptUrl,

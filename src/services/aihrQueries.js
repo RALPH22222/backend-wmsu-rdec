@@ -2,6 +2,7 @@ const rules = require('./aihrRules');
 const pipelineRules = require('./pipelineRules');
 const { fullName } = require('./pipelineQueries');
 const { CODES } = require('./letterTemplates');
+const { researchAgendaList } = require('./researchAgendas');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -10,7 +11,7 @@ const departmentOf = (person) => one(person?.departments)?.name || person?.colle
 // Only concepts with a PASS screening have an AIHR stage; the inner join plus the filter below enforce that.
 // The letters embed is filtered to the en banc notice by the callers (an embed filter, so the parent row is not inner-joined).
 const CONCEPT_SELECT = `
-  id, title, research_agenda, custom_research_agenda, proposed_budget, submitted_at,
+  id, title, research_agenda, research_agendas, custom_research_agenda, proposed_budget, submitted_at,
   proponent:users!concept_proposals_proponent_id_fkey(id, email, first_name, middle_name, last_name, suffix, college_department, departments:department_id(name)),
   screening:preliminary_screenings!inner(decision, reviewed_at),
   invitation:aihr_invitations(*, proxy_requests:aihr_proxy_requests(*)),
@@ -79,7 +80,7 @@ const toAihrConcept = (row) => {
   return {
     id: row.id,
     title: row.title,
-    researchAgenda: row.research_agenda === 'OTHER' && row.custom_research_agenda ? row.custom_research_agenda : row.research_agenda,
+    researchAgenda: researchAgendaList(row).join('; '),
     proposedBudget: Number(row.proposed_budget) || 0,
     proponent: { id: proponent?.id || null, name: fullName(proponent) || 'Unknown proponent', email: proponent?.email || null, department: departmentOf(proponent) },
     screenedAt: one(row.screening)?.reviewed_at || null,

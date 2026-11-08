@@ -1,5 +1,6 @@
 const { localDate, localTime } = require('../utils/callWindow');
 const { isPlaceholderUrl } = require('./pipelineRules');
+const { researchAgendaList } = require('./researchAgendas');
 
 const one = (value) => Array.isArray(value) ? value[0] : value;
 const name = (person) => person ? [person.first_name, person.middle_name, person.last_name, person.suffix].filter(Boolean).join(' ') : '';
@@ -34,7 +35,8 @@ const formatScreeningProposal = (proposal) => {
     submittedTimestamp: submitted || null,
     screeningStatus: screening?.decision === 'PASS' ? 'passed' : screening?.decision === 'FAIL' ? 'failed' : 'pending',
     budgetRequested: Number(proposal.proposed_budget || 0),
-    thematicArea: proposal.custom_research_agenda || proposal.research_agenda || 'Not provided',
+    researchAgendas: researchAgendaList(proposal),
+    thematicArea: researchAgendaList(proposal).join('; ') || 'Not provided',
     durationMonths: 0,
     executiveSummary: '',
     objectives: [],
@@ -63,7 +65,7 @@ const formatScreeningProposal = (proposal) => {
 };
 
 const selection = `
-  id,call_id,proponent_id,title,research_agenda,custom_research_agenda,proposed_budget,
+  id,call_id,proponent_id,title,research_agenda,research_agendas,custom_research_agenda,proposed_budget,
   submitted_at,concept_paper_file_url,endorsement_file_url,college_memo_file_url,
   detail:detailed_proposals(detailed_file_url,submitted_at,status,technical_started_at,reviews:technical_reviews(id),revisions:proposal_revisions(id),history:detailed_proposal_status_history(status)),
   attendance:aihr_presentations(concept_proposal_id), aihr:aihr_results(id), en_banc:en_banc_decisions(id),
