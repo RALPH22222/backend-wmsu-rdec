@@ -49,3 +49,25 @@ test('detailed proposals accept only PDF/Word while other preview uploads retain
   assert.equal(tooLarge.status, 400);
   assert.equal((await tooLarge.json()).code, 'LIMIT_FILE_SIZE');
 });
+
+test('the NDA upload accepts PDF and image scans but refuses Word documents', async (t) => {
+  const app = express();
+  app.post('/nda', uploads.uploadNda, (req, res) => res.json({ files: Object.values(req.files).flat().map((file) => file.mimetype) }));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => new Promise((resolve, reject) => { server.closeAllConnections(); server.close((error) => error ? reject(error) : resolve()); }));
+  const send = (name, type, bytes) => {
+    const form = new FormData();
+    form.append('nda', new Blob([bytes], { type }), name);
+    return fetch(`http://127.0.0.1:${server.address().port}/nda`, { method: 'POST', body: form });
+  };
+  assert.equal((await send('nda.pdf', 'application/pdf', Buffer.from('%PDF'))).status, 200);
+  assert.equal((await send('nda.png', 'image/png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).status, 200);
+  for (const [name, type] of [['nda.doc', 'application/msword'], ['nda.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']]) {
+    const response = await send(name, type, Buffer.from('document'));
+    assert.equal(response.status, 400, name);
+    const body = await response.json();
+    assert.equal(body.code, 'INVALID_FILE_TYPE');
+    assert.match(body.message, /Allowed: PDF, JPEG, PNG, WebP, and GIF\.$/);
+  }
+});

@@ -15,8 +15,8 @@ const row = () => ({
   proponent: person('Ana', 'Cruz', 'CCS'),
   reviews: [
     { id: 'r-b', evaluator_id: 'Ben-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, accepted_at: '2026-10-09T00:00:02Z', created_at: '2026-10-09T00:00:02Z', updated_at: '2026-10-09T00:00:02Z', evaluator: person('Ben', 'Lim', 'CAS'), submissions: [submission(1, 'MAJOR_MODIFICATIONS')] },
-    { id: 'r-a', evaluator_id: 'Amy-id', status: 'APPROVED', assessment_file_url: 'https://x/a.pdf', action_sheet_url: 'https://x/as.pdf', accepted_at: '2026-10-09T00:00:01Z', created_at: '2026-10-09T00:00:01Z', updated_at: '2026-10-10T00:00:00Z', evaluator: person('Amy', 'Tan', 'CCS'), submissions: [submission(1, 'APPROVAL'), submission(2, 'APPROVAL', null)] },
-    { id: 'r-c', evaluator_id: 'Cid-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, accepted_at: '2026-10-09T00:00:03Z', created_at: '2026-10-09T00:00:03Z', updated_at: '2026-10-09T00:00:03Z', evaluator: person('Cid', 'Reyes', 'CAS'), submissions: [submission(1, 'MAJOR_MODIFICATIONS')] },
+    { id: 'r-a', nda_file_url: 'https://x/nda.pdf', nda_uploaded_at: '2026-10-09T01:00:00Z', nda_checked_at: '2026-10-09T02:00:00Z', nda_checked_by: 'Rp-id', nda_check_outcome: 'VERIFIED', nda_check_note: '', nda_checker: { first_name: 'Rhea', middle_name: null, last_name: 'Po', suffix: null }, evaluator_id: 'Amy-id', status: 'APPROVED', assessment_file_url: 'https://x/a.pdf', action_sheet_url: 'https://x/as.pdf', accepted_at: '2026-10-09T00:00:01Z', created_at: '2026-10-09T00:00:01Z', updated_at: '2026-10-10T00:00:00Z', evaluator: person('Amy', 'Tan', 'CCS'), submissions: [submission(1, 'APPROVAL'), submission(2, 'APPROVAL', null)] },
+    { id: 'r-c', nda_file_url: 'https://x/nda.pdf', nda_uploaded_at: '2026-10-09T01:00:00Z', nda_checked_at: '2026-10-09T02:00:00Z', nda_checked_by: 'Rp-id', nda_check_outcome: 'VERIFIED', nda_check_note: '', nda_checker: { first_name: 'Rhea', middle_name: null, last_name: 'Po', suffix: null }, evaluator_id: 'Cid-id', status: 'PENDING', assessment_file_url: null, action_sheet_url: null, accepted_at: '2026-10-09T00:00:03Z', created_at: '2026-10-09T00:00:03Z', updated_at: '2026-10-09T00:00:03Z', evaluator: person('Cid', 'Reyes', 'CAS'), submissions: [submission(1, 'MAJOR_MODIFICATIONS')] },
   ],
   revisions: [{ id: 'v-1', revision_number: 1, revised_file_url: 'https://x/rev1.pdf', revision_history_file_url: 'https://x/hist1.pdf', proponent_notes: 'Addressed sampling.', submitted_at: '2026-10-09T12:00:00Z', anonymity_attested_at: '2026-10-09T12:00:00Z',
     action_sheet_file_url: 'https://x/sheet1.pdf', checked_by: 'Rp-id', checked_at: '2026-10-10T08:00:00Z', check_note: 'All points answered.',
@@ -27,6 +27,14 @@ const row = () => ({
     { id: 'h-2', status: 'UNDER_REVIEW', round: 1, note: 'Panel complete', changed_by: 'Rp-id', changed_at: '2026-10-09T00:00:03Z', actor: { role: 'RPDU', first_name: 'Rhea', last_name: 'Po' } },
   ],
 });
+
+// Seat B with a verified NDA, for the tests that need its manuscript or canSubmit.
+const verifiedB = () => {
+  const r = row();
+  const { nda_file_url, nda_uploaded_at, nda_checked_at, nda_checked_by, nda_check_outcome, nda_check_note, nda_checker } = r.reviews[1];
+  Object.assign(r.reviews[0], { nda_file_url, nda_uploaded_at, nda_checked_at, nda_checked_by, nda_check_outcome, nda_check_note, nda_checker });
+  return r;
+};
 
 test('sortedReviews orders by created_at then id and labels A/B/C', () => {
   const sorted = sortedReviews(row());
@@ -52,13 +60,13 @@ test('toRpduProposal exposes names, panel, rounds and history', () => {
 });
 
 test('toBlindReview strips every identity field and marks canSubmit', () => {
-  const out = toBlindReview(row(), 'r-b');
+  const out = toBlindReview(verifiedB(), 'r-b');
   assert.equal(out.id, 'r-b');
   assert.equal(out.blindLabel, 'Evaluator B');
   assert.equal(out.canSubmit, true, 'UNDER_REVIEW and no round-2 submission');
   assert.equal(toBlindReview(row(), 'r-a').canSubmit, false, 'already submitted round 2');
   const json = JSON.stringify(out);
-  for (const banned of ['Ana', 'Cruz', 'proponent', 'concept', 'Amy', 'Cid', 'CCS', 'evaluator_id', 'changed_by', 'letters', 'LET-003', 'Rhea', 'checker', 'anonymity', 'attested']) {
+  for (const banned of ['Ana', 'Cruz', 'proponent', 'concept', 'Amy', 'Cid', 'CCS', 'evaluator_id', 'changed_by', 'letters', 'LET-003', 'Rhea', 'checker', 'anonymity', 'attested', 'nda_checker', 'nda_']) {
     assert.equal(json.includes(banned), false, `blind review leaked "${banned}"`);
   }
   assert.equal(out.submissions.length, 1);
@@ -126,11 +134,11 @@ test('placeholder manuscript URLs are hidden; storage URLs pass through', () => 
   try {
     const placeholder = { ...row(), detailed_file_url: 'https://wmsu-rdec.ph/proposals/x/detailed.pdf' };
     assert.equal(toRpduProposal(placeholder).manuscriptUrl, null);
-    assert.equal(toBlindReview(placeholder, 'r-b').manuscriptUrl, null);
+    assert.equal(toBlindReview(placeholder, 'r-a').manuscriptUrl, null);
     const real = 'https://x/storage/v1/object/sign/proposals/m.pdf';
     const stored = { ...row(), detailed_file_url: real };
     assert.equal(toRpduProposal(stored).manuscriptUrl, real);
-    assert.equal(toBlindReview(stored, 'r-b').manuscriptUrl, real);
+    assert.equal(toBlindReview(stored, 'r-a').manuscriptUrl, real);
   } finally {
     if (previous === undefined) delete process.env.SUPABASE_URL;
     else process.env.SUPABASE_URL = previous;
@@ -152,7 +160,7 @@ test('toRpduProposal exposes the revision action sheet, the cross-check, the cle
 });
 
 test('blind and proponent views carry the action sheet and the check date but never the checker', () => {
-  const blind = toBlindReview(row(), 'r-b');
+  const blind = toBlindReview(row(), 'r-a');
   assert.equal(blind.revisions[0].actionSheetFileUrl, 'https://x/sheet1.pdf');
   assert.deepEqual(blind.revisions[0].check, { checkedBy: null, checkedAt: '2026-10-10T08:00:00Z', note: '' });
   assert.equal(JSON.stringify(blind).includes('Rhea'), false);
@@ -266,4 +274,60 @@ test('clarification authorRole comes from the proposal owner, not the author\'s 
   ];
   assert.deepEqual(toRpduProposal(base).clarifications.map((c) => [c.id, c.authorRole]), [['m-1', 'PROPONENT'], ['m-2', 'RPDU']]);
   assert.deepEqual(toProponentProposal(base).clarifications.map((c) => c.authorRole), ['PROPONENT', 'RPDU']);
+});
+
+// ---- Evaluator NDA gate: files are withheld from a seat until RPDU verifies its NDA ----
+
+test('toBlindReview withholds the manuscript and revision files until the NDA is verified', () => {
+  const locked = toBlindReview(row(), 'r-b'); // r-b: accepted, nda_file_url null
+  assert.equal(locked.nda.state, 'REQUIRED');
+  assert.equal(locked.nda.canUpload, true);
+  assert.equal(locked.manuscriptUrl, null);
+  assert.deepEqual(locked.revisions.map((r) => [r.revisedFileUrl, r.actionSheetFileUrl, r.revisionHistoryFileUrl]), [[null, null, null]]);
+  assert.equal(locked.canSubmit, false);
+  const open = toBlindReview(row(), 'r-a'); // r-a: VERIFIED
+  assert.equal(open.nda.state, 'VERIFIED');
+  assert.equal(open.revisions[0].revisedFileUrl, 'https://x/rev1.pdf');
+  // manuscriptUrlOf hides URLs outside `${SUPABASE_URL}/storage/`, so the manuscript check needs a stored URL.
+  const previous = process.env.SUPABASE_URL;
+  process.env.SUPABASE_URL = 'https://x';
+  try {
+    const stored = { ...row(), detailed_file_url: 'https://x/storage/v1/object/sign/proposals/manuscript.pdf' };
+    assert.equal(toBlindReview(stored, 'r-a').manuscriptUrl, 'https://x/storage/v1/object/sign/proposals/manuscript.pdf');
+    assert.equal(toBlindReview(stored, 'r-b').manuscriptUrl, null, 'withheld even when stored');
+  } finally {
+    if (previous === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = previous;
+  }
+});
+
+test('toBlindReview maps the waived sentinel to a verified seat with no file', () => {
+  const r = row(); r.reviews[1].nda_file_url = 'waived:predates-nda-gate'; r.reviews[1].nda_check_outcome = 'VERIFIED';
+  const out = toBlindReview(r, 'r-a');
+  assert.equal(out.nda.state, 'VERIFIED'); assert.equal(out.nda.fileUrl, null);
+  assert.equal(JSON.stringify(out).includes('waived:'), false);
+  const seat = toRpduProposal(r).panel.find((s) => s.id === 'r-a');
+  assert.equal(seat.nda.state, 'VERIFIED'); assert.equal(seat.nda.fileUrl, null);
+  assert.equal(JSON.stringify(toRpduProposal(r)).includes('waived:'), false);
+});
+
+test('toBlindReview shows the rejection note only when rejected and never the checker', () => {
+  const r = row(); Object.assign(r.reviews[0], { nda_file_url: 'https://x/nda.pdf', nda_check_outcome: 'REJECTED', nda_check_note: 'Unsigned.', nda_checked_by: 'Rp-id', nda_checker: { first_name: 'Rhea', last_name: 'Po' } });
+  const out = toBlindReview(r, 'r-b');
+  assert.equal(out.nda.state, 'REJECTED'); assert.equal(out.nda.note, 'Unsigned.');
+  assert.equal(JSON.stringify(out).includes('Rhea'), false);
+  const stale = row(); Object.assign(stale.reviews[1], { nda_check_note: 'Old note.' });
+  assert.equal(toBlindReview(stale, 'r-a').nda.note, '', 'a verified seat never carries a note');
+});
+
+test('toRpduProposal exposes NDA state, checker and canCheck per seat', () => {
+  const r = row(); Object.assign(r.reviews[0], { nda_file_url: 'https://x/nda.pdf', nda_uploaded_at: '2026-11-08T01:00:00Z' });
+  const seat = toRpduProposal(r).panel.find((s) => s.id === 'r-b');
+  assert.equal(seat.nda.state, 'PENDING_CHECK'); assert.equal(seat.nda.canCheck, true); assert.equal(seat.nda.fileUrl, 'https://x/nda.pdf');
+  const verified = toRpduProposal(row()).panel.find((s) => s.id === 'r-a');
+  assert.equal(verified.nda.checkedBy, 'Rhea Po'); assert.equal(verified.nda.canCheck, false);
+});
+
+test('toProponentProposal carries no NDA fields', () => {
+  assert.equal(JSON.stringify(toProponentProposal(row())).includes('"nda"'), false);
 });

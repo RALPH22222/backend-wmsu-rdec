@@ -21,6 +21,8 @@ const GRAPH_SELECT = `
   anonymity_checker:users!detailed_proposals_anonymity_checked_by_fkey(first_name, middle_name, last_name, suffix),
   proponent:users!detailed_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
   reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, accepted_at, created_at, updated_at,
+    nda_file_url, nda_uploaded_at, nda_checked_at, nda_checked_by, nda_check_outcome, nda_check_note,
+    nda_checker:users!technical_reviews_nda_checked_by_fkey(first_name, middle_name, last_name, suffix),
     evaluator:users!technical_reviews_evaluator_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
     submissions:technical_review_submissions(id, round, checklist, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at)),
   revisions:proposal_revisions(id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, proponent_notes, submitted_at, anonymity_attested_at, checked_by, checked_at, check_note,
@@ -178,6 +180,24 @@ const base = (row) => ({
   status: row.status, currentRound: row.current_round, submittedAt: row.submitted_at, manuscriptUrl: manuscriptUrlOf(row),
 });
 
+// The waived sentinel marks a seat accepted before the NDA gate: it counts as VERIFIED but has no file, and the raw string never leaves the server.
+// Evaluators see the RPDU note only on a rejection and never who checked; RPDU sees the checker, the outcome and whether it can check now.
+const ndaOf = (review, row, { forEvaluator }) => {
+  const fileUrl = review.nda_file_url === rules.NDA_WAIVED_SENTINEL ? null : (review.nda_file_url || null);
+  const state = rules.ndaStateFor({ acceptedAt: review.accepted_at, ndaFileUrl: review.nda_file_url, ndaCheckOutcome: review.nda_check_outcome });
+  const shared = { state, fileUrl, uploadedAt: review.nda_uploaded_at || null, checkedAt: review.nda_checked_at || null };
+  if (forEvaluator) {
+    return { ...shared, note: state === rules.NDA_STATE.REJECTED ? (review.nda_check_note || '') : '', canUpload: rules.canUploadNda({ proposalStatus: row.status, acceptedAt: review.accepted_at, ndaState: state }).ok };
+  }
+  return {
+    ...shared, checkedBy: fullName(one(review.nda_checker)) || null, outcome: review.nda_check_outcome || null, note: review.nda_check_note || '',
+    canCheck: rules.canCheckNda({ proposalStatus: row.status, ndaState: state }).ok,
+  };
+};
+
+// An evaluator whose seat cannot view the manuscript gets every revision with its three files nulled.
+const withheld = (r) => ({ ...r, revisedFileUrl: null, actionSheetFileUrl: null, revisionHistoryFileUrl: null });
+
 const toRpduProposal = (row) => {
   const panel = sortedReviews(row).map((review) => {
     const submissions = submissionsOf(review);
@@ -185,6 +205,7 @@ const toRpduProposal = (row) => {
       id: review.id, evaluatorId: review.evaluator_id, evaluatorName: fullName(one(review.evaluator)) || 'Evaluator', department: departmentOf(one(review.evaluator)),
       blindLabel: review.blindLabel, status: review.status, assessmentFileUrl: review.assessment_file_url, actionSheetUrl: review.action_sheet_url,
       assignedAt: review.created_at, acceptedAt: review.accepted_at || null, canRemove: rules.canUnassign({ proposalStatus: row.status, submissionCount: submissions.length, invitationIssued: invitationIssuedFor(row, review.id) }).ok, submissions,
+      nda: ndaOf(review, row, { forEvaluator: false }),
     };
   });
   const revisions = revisionsOf(row, true);
@@ -225,18 +246,21 @@ const toBlindReview = (row, reviewId) => {
   if (!review) return null;
   const submissions = submissionsOf(review);
   const hasSubmissionThisRound = submissions.some((s) => s.round === row.current_round);
+  const nda = ndaOf(review, row, { forEvaluator: true });
+  const unlocked = rules.canViewManuscript({ acceptedAt: review.accepted_at, ndaState: nda.state });
   return {
     id: review.id, code: rules.blindCodeFor(row), title: one(row.concept)?.title || one(row.external)?.title || 'Untitled proposal', blindLabel: review.blindLabel,
     fundingClassification: row.funding_classification || null,
     assessmentTemplateLabel: assessmentFormFor(row.funding_classification)?.label || null,
     proposalStatus: row.status, currentRound: row.current_round,
-    canSubmit: rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound, accepted: Boolean(review.accepted_at) }).ok,
+    canSubmit: rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound, accepted: Boolean(review.accepted_at), ndaVerified: nda.state === rules.NDA_STATE.VERIFIED }).ok,
     invitation: {
       acceptedAt: review.accepted_at || null,
       canRespond: rules.canRespondToInvitation({ proposalStatus: row.status, acceptedAt: review.accepted_at, submissionCount: submissions.length }).ok,
       letterId: invitationLetterIdFor(row, reviewId),
     },
-    manuscriptUrl: manuscriptUrlOf(row), revisions: revisionsOf(row), submissions,
+    nda,
+    manuscriptUrl: unlocked ? manuscriptUrlOf(row) : null, revisions: unlocked ? revisionsOf(row) : revisionsOf(row).map(withheld), submissions,
     history: historyOf(row).map((h) => ({ status: h.status, round: h.round, changedAt: h.changed_at })),
   };
 };

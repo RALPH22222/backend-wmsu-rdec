@@ -142,9 +142,11 @@ const validateSubmission = ({ recommendation, checklist, remarks, hasAssessmentF
   return { ok: errors.length === 0, errors };
 };
 
-const canSubmitReview = ({ proposalStatus, hasSubmissionThisRound, accepted }) => {
+/** An evaluator may submit while the round is open, the seat is accepted, its NDA is verified, and nothing was submitted this round. */
+const canSubmitReview = ({ proposalStatus, hasSubmissionThisRound, accepted, ndaVerified }) => {
   if (proposalStatus !== STATUS.UNDER_REVIEW) return { ok: false, reason: 'Evaluation is closed for this round' };
   if (!accepted) return { ok: false, reason: 'Accept the invitation before evaluating' };
+  if (!ndaVerified) return { ok: false, reason: 'Your NDA must be verified by RPDU before you can evaluate' };
   if (hasSubmissionThisRound) return { ok: false, reason: 'You have already submitted an evaluation for this round' };
   return { ok: true };
 };
@@ -216,6 +218,59 @@ const canRespondToInvitation = ({ proposalStatus, acceptedAt, submissionCount })
   if (acceptedAt) return { ok: false, reason: 'You have already accepted this invitation' };
   if (submissionCount > 0) return { ok: false, reason: 'You have already submitted an evaluation' };
   return { ok: true };
+};
+
+// ---- Evaluator NDA gate: an accepted seat uploads a signed NDA scan; RPDU verifies it before the manuscript is released ----
+
+const NDA_STATE = Object.freeze({
+  NOT_REQUIRED: 'NOT_REQUIRED',
+  REQUIRED: 'REQUIRED',
+  PENDING_CHECK: 'PENDING_CHECK',
+  REJECTED: 'REJECTED',
+  VERIFIED: 'VERIFIED',
+});
+// Stored as nda_file_url on seats accepted before the gate existed; they count as VERIFIED.
+const NDA_WAIVED_SENTINEL = 'waived:predates-nda-gate';
+const MAX_NDA_NOTE = 2000;
+const NDA_CHECK_OUTCOMES = Object.freeze(['VERIFIED', 'REJECTED']);
+
+/** Derives a seat's NDA state from its acceptance, uploaded scan, and RPDU's last check outcome. */
+const ndaStateFor = ({ acceptedAt, ndaFileUrl, ndaCheckOutcome } = {}) => {
+  if (!acceptedAt) return NDA_STATE.NOT_REQUIRED;
+  if (!ndaFileUrl) return NDA_STATE.REQUIRED;
+  if (ndaCheckOutcome === 'VERIFIED') return NDA_STATE.VERIFIED;
+  if (ndaCheckOutcome === 'REJECTED') return NDA_STATE.REJECTED;
+  return NDA_STATE.PENDING_CHECK;
+};
+
+/** An evaluator may upload (or replace) the NDA on an accepted seat of an open review until RPDU verifies it. */
+const canUploadNda = ({ proposalStatus, acceptedAt, ndaState }) => {
+  if (isClosed(proposalStatus)) return { ok: false, reason: 'The review is closed' };
+  if (!acceptedAt) return { ok: false, reason: 'Accept the invitation before uploading the NDA' };
+  if (ndaState === NDA_STATE.VERIFIED) return { ok: false, reason: 'The NDA was already verified' };
+  return { ok: true };
+};
+
+/** RPDU may verify or reject an NDA only while an uploaded scan awaits checking on an open proposal. */
+const canCheckNda = ({ proposalStatus, ndaState }) => {
+  if (isClosed(proposalStatus)) return { ok: false, reason: 'The review is closed' };
+  if (ndaState === NDA_STATE.VERIFIED) return { ok: false, reason: 'The NDA was already verified' };
+  if (ndaState === NDA_STATE.REJECTED) return { ok: false, reason: 'The evaluator must re-upload the NDA before it can be checked again' };
+  if (ndaState !== NDA_STATE.PENDING_CHECK) return { ok: false, reason: 'No NDA has been uploaded for this seat' };
+  return { ok: true };
+};
+
+/** The manuscript is released to an evaluator only on an accepted seat with a verified NDA. */
+const canViewManuscript = ({ acceptedAt, ndaState }) => Boolean(acceptedAt) && ndaState === NDA_STATE.VERIFIED;
+
+/** RPDU's NDA check: outcome VERIFIED or REJECTED; a rejection needs a reason; the note is trimmed and capped. */
+const validateNdaCheckInput = ({ outcome, note } = {}) => {
+  const errors = [];
+  const text = trimmed(note);
+  if (!NDA_CHECK_OUTCOMES.includes(outcome)) errors.push('Outcome must be VERIFIED or REJECTED');
+  else if (outcome === 'REJECTED' && !text) errors.push('Give the evaluator a reason for the rejection');
+  if (text.length > MAX_NDA_NOTE) errors.push(`Note must be at most ${MAX_NDA_NOTE.toLocaleString('en-US')} characters`);
+  return errors.length === 0 ? { ok: true, value: { outcome, note: text } } : { ok: false, errors };
 };
 
 const onOpenRevisionRound = ({ status, round, currentRound }) => status === STATUS.REVISION_REQUESTED && Number(round) === Number(currentRound);
@@ -299,4 +354,5 @@ module.exports = {
   DECLINE_REASONS, MAX_DECLINE_NOTE, MAX_CLARIFICATION, MAX_ACTION_SHEET_COMMENT, MAX_OTHER_COMMENTS,
   canRespondToInvitation, canBuildActionSheet, canPostClarification, buildActionSheetSeed,
   validateActionSheetInput, validateDeclineInput, validateClarificationBody, countAwaitingReply, parseRound,
+  NDA_STATE, NDA_WAIVED_SENTINEL, MAX_NDA_NOTE, ndaStateFor, canUploadNda, canCheckNda, canViewManuscript, validateNdaCheckInput,
 };

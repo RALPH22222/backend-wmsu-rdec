@@ -9,11 +9,14 @@ const DOCUMENT_EXTENSIONS = {
 };
 const IMAGE_EXTENSIONS = { 'image/jpeg': ['.jpg', '.jpeg'], 'image/png': ['.png'], 'image/webp': ['.webp'], 'image/gif': ['.gif'] };
 
-const fileFilter = (allowImages) => (req, file, cb) => {
+const SCAN_EXTENSIONS = { 'application/pdf': DOCUMENT_EXTENSIONS['application/pdf'], ...IMAGE_EXTENSIONS };
+
+/** `mode`: false = PDF/Word, true = PDF/Word plus images, 'scan' = PDF plus images (no Word; signed scans such as the NDA). */
+const fileFilter = (mode) => (req, file, cb) => {
   const ext = path.extname(file.originalname || '').toLowerCase();
-  const extensions = DOCUMENT_EXTENSIONS[file.mimetype] || (allowImages && IMAGE_EXTENSIONS[file.mimetype]);
+  const extensions = mode === 'scan' ? SCAN_EXTENSIONS[file.mimetype] : DOCUMENT_EXTENSIONS[file.mimetype] || (mode && IMAGE_EXTENSIONS[file.mimetype]);
   if (extensions && extensions.includes(ext)) return cb(null, true);
-  const types = allowImages ? 'PDF, Word, JPEG, PNG, WebP, and GIF' : 'PDF and Word';
+  const types = mode === 'scan' ? 'PDF, JPEG, PNG, WebP, and GIF' : mode ? 'PDF, Word, JPEG, PNG, WebP, and GIF' : 'PDF and Word';
   cb(Object.assign(new Error(`Invalid file type for "${file.fieldname}". Allowed: ${types}.`), { code: 'INVALID_FILE_TYPE' }), false);
 };
 
@@ -36,8 +39,8 @@ const respondUploadError = (err, res) => {
   return res.status(400).json({ success: false, message: err.message || 'File upload failed', code: err.code || 'UPLOAD_FAILED' });
 };
 
-const fieldsMiddleware = (fields, allowImages = false) => {
-  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: 3 }, fileFilter: fileFilter(allowImages) }).fields(fields);
+const fieldsMiddleware = (fields, mode = false) => {
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: 3 }, fileFilter: fileFilter(mode) }).fields(fields);
   return (req, res, next) => upload(req, res, (err) => {
     if (err) return respondUploadError(err, res);
     if (Object.values(req.files || {}).flat().some((file) => !imageMatchesType(file))) {
@@ -59,5 +62,7 @@ const uploadReviewSubmission = fieldsMiddleware([{ name: 'assessment_file', maxC
 // AIHR Result Summary (FR-003.00) uploaded by RPDU with the offline verdict.
 const uploadAihrScoresheet = fieldsMiddleware([{ name: 'scoresheet_file', maxCount: 1 }]);
 const uploadAihrProxyReason = fieldsMiddleware([{ name: 'reason_file', maxCount: 1 }]);
+// The evaluator's signed Non-Disclosure Undertaking: a PDF or a photo/scan, never an editable Word file.
+const uploadNda = fieldsMiddleware([{ name: 'nda', maxCount: 1 }], 'scan');
 
-module.exports = { uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, uploadAihrProxyReason, MAX_FILE_SIZE };
+module.exports = { uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, uploadAihrProxyReason, uploadNda, MAX_FILE_SIZE };

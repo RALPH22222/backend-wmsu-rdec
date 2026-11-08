@@ -13,3 +13,4 @@
 !/sql/aihr_call_readiness_responses.sql
 .env
 
+!/sql/evaluator_nda_gate.sql

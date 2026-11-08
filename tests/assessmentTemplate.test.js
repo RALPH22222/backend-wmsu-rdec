@@ -42,7 +42,7 @@ test('only an assigned accepted evaluator downloads the stored classification te
   const supabase = require('../src/config/supabase');
   const roles = { mine: 'EVALUATOR', other: 'EVALUATOR', staff: 'RPDU', owner: 'PROPONENT' };
   const reviewId = '00000000-0000-4000-8000-000000000001';
-  let assignment = { id: reviewId, evaluator_id: 'mine', accepted_at: '2026-10-26T00:00:00Z', proposal: { funding_classification: 'INSTITUTIONAL' } };
+  let assignment = { id: reviewId, evaluator_id: 'mine', accepted_at: '2026-10-26T00:00:00Z', nda_file_url: 'https://example.supabase.co/storage/v1/object/sign/reviews/nda.pdf', nda_uploaded_at: '2026-10-27T00:00:00Z', nda_check_outcome: 'VERIFIED', proposal: { funding_classification: 'INSTITUTIONAL' } };
   let unavailable = false;
   let removeDuringDownload = false;
   const downloads = [], assignmentQueries = [];
@@ -92,6 +92,12 @@ test('only an assigned accepted evaluator downloads the stored classification te
   assert.equal((await request('mine')).status, 409);
   assert.equal(downloads.length, 0);
   assignment.accepted_at = '2026-10-26T00:00:00Z';
+  assignment.nda_check_outcome = null;
+  const locked = await request('mine');
+  assert.equal(locked.status, 409);
+  assert.match((await locked.json()).message, /NDA must be verified/);
+  assert.equal(downloads.length, 0);
+  assignment.nda_check_outcome = 'VERIFIED';
   assignment.proposal.funding_classification = null;
   assert.equal((await request('mine')).status, 409);
   assert.equal(downloads.length, 0);

@@ -149,8 +149,8 @@ test('validateSubmission lists every problem in spec order', () => {
 });
 
 test('canSubmitReview and canUploadRevision gate on status', () => {
-  assert.deepEqual(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: true }), { ok: true });
-  assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: true, accepted: true }).reason, 'You have already submitted an evaluation for this round');
+  assert.deepEqual(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: true, ndaVerified: true }), { ok: true });
+  assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: true, accepted: true, ndaVerified: true }).reason, 'You have already submitted an evaluation for this round');
   assert.equal(rules.canSubmitReview({ proposalStatus: 'REVISION_REQUESTED', hasSubmissionThisRound: false }).reason, 'Evaluation is closed for this round');
   assert.deepEqual(rules.canUploadRevision('REVISION_REQUESTED'), { ok: true });
   assert.equal(rules.canUploadRevision('UNDER_REVIEW').reason, 'A revision can only be uploaded while one is requested');
@@ -252,7 +252,7 @@ test('canRespondToInvitation', () => {
 test('canSubmitReview requires acceptance', () => {
   assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: false }).ok, false);
   assert.match(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: false }).reason, /accept/i);
-  assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: true }).ok, true);
+  assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: true, ndaVerified: true }).ok, true);
 });
 test('canAssignEvaluator refuses an evaluator who declined', () => {
   const base = { proposal: { status: 'PENDING_ASSIGNMENT', proponentId: 'p', proponentDepartmentId: 1, manuscriptSubmitted: true }, reviews: [], candidate: { id: 'e', role: 'EVALUATOR', departmentId: 2 } };
@@ -313,4 +313,49 @@ test('parseRound accepts positive integers up to six digits and rejects everythi
   assert.equal(rules.parseRound(2), 2);
   assert.equal(rules.parseRound('999999'), 999999);
   for (const bad of [undefined, null, '', '0', '-1', '1.5', 'abc', '01', '1000000', ' 1']) assert.equal(rules.parseRound(bad), null, String(bad));
+});
+
+test('ndaStateFor derives the five NDA states', () => {
+  assert.equal(rules.ndaStateFor({ acceptedAt: null, ndaFileUrl: null, ndaCheckOutcome: null }), 'NOT_REQUIRED');
+  assert.equal(rules.ndaStateFor({ acceptedAt: 't', ndaFileUrl: null, ndaCheckOutcome: null }), 'REQUIRED');
+  assert.equal(rules.ndaStateFor({ acceptedAt: 't', ndaFileUrl: 'https://x/nda.pdf', ndaCheckOutcome: null }), 'PENDING_CHECK');
+  assert.equal(rules.ndaStateFor({ acceptedAt: 't', ndaFileUrl: 'https://x/nda.pdf', ndaCheckOutcome: 'REJECTED' }), 'REJECTED');
+  assert.equal(rules.ndaStateFor({ acceptedAt: 't', ndaFileUrl: 'https://x/nda.pdf', ndaCheckOutcome: 'VERIFIED' }), 'VERIFIED');
+  assert.equal(rules.ndaStateFor({ acceptedAt: 't', ndaFileUrl: rules.NDA_WAIVED_SENTINEL, ndaCheckOutcome: 'VERIFIED' }), 'VERIFIED');
+});
+
+test('canUploadNda needs an accepted, open seat that is not yet verified', () => {
+  assert.deepEqual(rules.canUploadNda({ proposalStatus: 'UNDER_REVIEW', acceptedAt: 't', ndaState: 'REQUIRED' }), { ok: true });
+  assert.equal(rules.canUploadNda({ proposalStatus: 'UNDER_REVIEW', acceptedAt: 't', ndaState: 'PENDING_CHECK' }).ok, true);
+  assert.equal(rules.canUploadNda({ proposalStatus: 'UNDER_REVIEW', acceptedAt: 't', ndaState: 'REJECTED' }).ok, true);
+  assert.equal(rules.canUploadNda({ proposalStatus: 'APPROVED', acceptedAt: 't', ndaState: 'REQUIRED' }).reason, 'The review is closed');
+  assert.equal(rules.canUploadNda({ proposalStatus: 'UNDER_REVIEW', acceptedAt: null, ndaState: 'NOT_REQUIRED' }).reason, 'Accept the invitation before uploading the NDA');
+  assert.equal(rules.canUploadNda({ proposalStatus: 'UNDER_REVIEW', acceptedAt: 't', ndaState: 'VERIFIED' }).reason, 'The NDA was already verified');
+});
+
+test('canCheckNda only while a scan awaits checking on an open proposal', () => {
+  assert.deepEqual(rules.canCheckNda({ proposalStatus: 'PENDING_ASSIGNMENT', ndaState: 'PENDING_CHECK' }), { ok: true });
+  assert.equal(rules.canCheckNda({ proposalStatus: 'REJECTED', ndaState: 'PENDING_CHECK' }).reason, 'The review is closed');
+  assert.equal(rules.canCheckNda({ proposalStatus: 'UNDER_REVIEW', ndaState: 'REQUIRED' }).reason, 'No NDA has been uploaded for this seat');
+  assert.equal(rules.canCheckNda({ proposalStatus: 'UNDER_REVIEW', ndaState: 'REJECTED' }).reason, 'The evaluator must re-upload the NDA before it can be checked again');
+  assert.equal(rules.canCheckNda({ proposalStatus: 'UNDER_REVIEW', ndaState: 'VERIFIED' }).reason, 'The NDA was already verified');
+});
+
+test('canViewManuscript requires acceptance and a verified NDA', () => {
+  assert.equal(rules.canViewManuscript({ acceptedAt: 't', ndaState: 'VERIFIED' }), true);
+  for (const ndaState of ['NOT_REQUIRED', 'REQUIRED', 'PENDING_CHECK', 'REJECTED']) assert.equal(rules.canViewManuscript({ acceptedAt: 't', ndaState }), false, ndaState);
+  assert.equal(rules.canViewManuscript({ acceptedAt: null, ndaState: 'VERIFIED' }), false);
+});
+
+test('validateNdaCheckInput requires a note on rejection and caps length', () => {
+  assert.deepEqual(rules.validateNdaCheckInput({ outcome: 'VERIFIED' }), { ok: true, value: { outcome: 'VERIFIED', note: '' } });
+  assert.deepEqual(rules.validateNdaCheckInput({ outcome: 'REJECTED', note: '  Signature missing. ' }), { ok: true, value: { outcome: 'REJECTED', note: 'Signature missing.' } });
+  assert.deepEqual(rules.validateNdaCheckInput({ outcome: 'REJECTED', note: '' }).errors, ['Give the evaluator a reason for the rejection']);
+  assert.deepEqual(rules.validateNdaCheckInput({ outcome: 'MAYBE' }).errors, ['Outcome must be VERIFIED or REJECTED']);
+  assert.deepEqual(rules.validateNdaCheckInput({ outcome: 'VERIFIED', note: 'x'.repeat(2001) }).errors, ['Note must be at most 2,000 characters']);
+});
+
+test('canSubmitReview refuses without a verified NDA', () => {
+  assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: true, ndaVerified: false }).reason, 'Your NDA must be verified by RPDU before you can evaluate');
+  assert.deepEqual(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: true, ndaVerified: true }), { ok: true });
 });

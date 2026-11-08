@@ -10,7 +10,7 @@ const fakeDb = (responses = {}) => {
     const call = { table, ops: [] };
     calls.push(call);
     const builder = {};
-    for (const op of ['select', 'eq', 'is', 'in', 'order', 'limit', 'update', 'insert', 'delete', 'upsert', 'contains']) {
+    for (const op of ['select', 'eq', 'is', 'in', 'order', 'limit', 'update', 'insert', 'delete', 'upsert', 'contains', 'or']) {
       builder[op] = (...args) => { call.ops.push([op, ...args]); return builder; };
     }
     const result = () => {
@@ -180,4 +180,137 @@ test('anonymity check rejects a stale screen and a manuscript replacement during
   const [update] = callsOf(db, 'detailed_proposals', 'update');
   assert.ok(update.ops.some(([op, key, value]) => op === 'eq' && key === 'detailed_file_url' && value === row.detailed_file_url));
   assert.ok(update.ops.some(([op, key, value]) => op === 'eq' && key === 'updated_at' && value === row.updated_at));
+});
+
+// ---- NDA gate ---------------------------------------------------------------
+
+const rules = require('../src/services/pipelineRules');
+
+/** Adds a Supabase storage stand-in to a fake db: uploads are recorded and signed as `https://x/storage/v1/object/sign/<bucket>/<path>`. */
+const withStorage = (db, { uploadError = null } = {}) => {
+  db.uploads = [];
+  db.removed = [];
+  db.storage = {
+    from: (bucket) => ({
+      upload: async (path) => { db.uploads.push({ bucket, path }); return { error: uploadError }; },
+      createSignedUrl: async (path) => ({ data: { signedUrl: `https://x/storage/v1/object/sign/${bucket}/${path}` }, error: null }),
+      remove: async (paths) => { db.removed.push(...paths); return { error: null }; },
+    }),
+  };
+  return db;
+};
+const opArgs = (call, op) => call.ops.filter(([name]) => name === op).map(([, ...args]) => args);
+const ndaFile = { buffer: Buffer.from('%PDF'), originalname: 'nda.pdf', mimetype: 'application/pdf' };
+const ndaSeat = (extra = {}) => ({ id: REVIEW_ID, detailed_proposal_id: 'p-1', evaluator_id: 'ev-1', accepted_at: '2026-11-01T00:00:00Z', nda_file_url: null, nda_uploaded_at: null, nda_check_outcome: null, ...extra });
+const ndaGraph = (seat) => ({ ...graph, reviews: [{ ...seat, submissions: [] }] });
+/** technical_reviews handler for the NDA actions: the seat read answers `seat`, the compare-and-set answers `updated`. */
+const ndaReviews = (seat, updated = { data: [{ id: REVIEW_ID }], error: null }) => (call) => (has(call, 'update') ? updated : { data: seat, error: null });
+const withSupabaseUrl = (t) => {
+  const previous = process.env.SUPABASE_URL;
+  process.env.SUPABASE_URL = 'https://x';
+  t.after(() => { if (previous === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = previous; });
+};
+
+test('uploadNda stores the scan as round 0 and resets the check with a compare-and-set that skips a verified NDA', async (t) => {
+  withSupabaseUrl(t);
+  const seat = ndaSeat();
+  const db = withStorage(fakeDb({ detailed_proposals: { data: ndaGraph(seat), error: null }, technical_reviews: ndaReviews(seat) }));
+  const review = await actions.uploadNda(db, { reviewId: REVIEW_ID, userId: 'ev-1', file: ndaFile });
+  assert.equal(review.id, REVIEW_ID);
+  assert.equal(db.uploads.length, 1);
+  assert.equal(db.uploads[0].bucket, 'reviews');
+  assert.match(db.uploads[0].path, /^r-1\/round-0-nda-[0-9a-f-]+\.pdf$/);
+  const [update] = callsOf(db, 'technical_reviews', 'update');
+  const patch = opArgs(update, 'update')[0][0];
+  assert.equal(patch.nda_file_url, `https://x/storage/v1/object/sign/reviews/${db.uploads[0].path}`);
+  assert.ok(Number.isFinite(Date.parse(patch.nda_uploaded_at)));
+  assert.deepEqual([patch.nda_checked_at, patch.nda_checked_by, patch.nda_check_outcome, patch.nda_check_note], [null, null, null, '']);
+  assert.deepEqual(opArgs(update, 'eq'), [['id', REVIEW_ID]]);
+  assert.deepEqual(opArgs(update, 'or'), [['nda_check_outcome.is.null,nda_check_outcome.eq.REJECTED']]);
+});
+
+test('uploadNda answers 409 and removes the stored scan when the NDA was verified meanwhile', async (t) => {
+  withSupabaseUrl(t);
+  const seat = ndaSeat({ nda_file_url: 'https://x/storage/v1/object/sign/reviews/r-1/old.pdf', nda_uploaded_at: '2026-11-02T00:00:00Z' });
+  const db = withStorage(fakeDb({ detailed_proposals: { data: ndaGraph(seat), error: null }, technical_reviews: ndaReviews(seat, { data: [], error: null }) }));
+  await assert.rejects(actions.uploadNda(db, { reviewId: REVIEW_ID, userId: 'ev-1', file: ndaFile }), { status: 409, message: 'The NDA was already verified' });
+  assert.deepEqual(db.removed, [db.uploads[0].path]);
+});
+
+test('uploadNda removes the replaced scan only after the compare-and-set wins; a first upload and the waived sentinel remove nothing', async (t) => {
+  withSupabaseUrl(t);
+  const run = async (seat) => {
+    const db = withStorage(fakeDb({ detailed_proposals: { data: ndaGraph(seat), error: null }, technical_reviews: ndaReviews(seat) }));
+    await actions.uploadNda(db, { reviewId: REVIEW_ID, userId: 'ev-1', file: ndaFile });
+    return db.removed;
+  };
+  const prior = 'https://x/storage/v1/object/sign/reviews/r-1/round-0-nda-old.pdf';
+  assert.deepEqual(await run(ndaSeat({ nda_file_url: prior, nda_uploaded_at: '2026-11-02T00:00:00Z', nda_check_outcome: 'REJECTED' })), ['r-1/round-0-nda-old.pdf']);
+  assert.deepEqual(await run(ndaSeat({ nda_file_url: prior, nda_uploaded_at: '2026-11-02T00:00:00Z' })), ['r-1/round-0-nda-old.pdf']);
+  assert.deepEqual(await run(ndaSeat()), []);
+  assert.deepEqual(await run(ndaSeat({ nda_file_url: rules.NDA_WAIVED_SENTINEL, nda_check_outcome: 'REJECTED' })), []);
+});
+
+test('uploadNda refuses another evaluator\'s seat (404), a missing file (400) and a verified or unaccepted seat (409) before storing anything', async () => {
+  const run = async (seat, input) => {
+    const db = withStorage(fakeDb({ detailed_proposals: { data: ndaGraph(seat || ndaSeat()), error: null }, technical_reviews: ndaReviews(seat) }));
+    let caught;
+    await assert.rejects(actions.uploadNda(db, { reviewId: REVIEW_ID, userId: 'ev-1', file: ndaFile, ...input }), (error) => { caught = error; return true; });
+    assert.equal(db.uploads.length, 0, 'nothing stored');
+    assert.equal(callsOf(db, 'technical_reviews', 'update').length, 0, 'nothing written');
+    return caught;
+  };
+  const foreign = await run(ndaSeat({ evaluator_id: 'ev-2' }), {});
+  assert.deepEqual([foreign.status, foreign.message], [404, 'Assigned review not found.']);
+  assert.equal((await run(null, {})).status, 404);
+  assert.equal((await run(ndaSeat(), { file: undefined })).status, 400);
+  const verified = await run(ndaSeat({ nda_file_url: 'https://x/a.pdf', nda_uploaded_at: '2026-11-02T00:00:00Z', nda_check_outcome: 'VERIFIED' }), {});
+  assert.deepEqual([verified.status, verified.message], [409, 'The NDA was already verified']);
+  assert.equal((await run(ndaSeat({ accepted_at: null }), {})).status, 409);
+});
+
+test('checkNda records the outcome with a compare-and-set on the loaded upload and an unchecked state', async () => {
+  const seat = ndaSeat({ nda_file_url: 'https://x/a.pdf', nda_uploaded_at: '2026-11-02T00:00:00Z' });
+  const db = fakeDb({ detailed_proposals: { data: ndaGraph(seat), error: null }, technical_reviews: ndaReviews(seat) });
+  const proposal = await actions.checkNda(db, { reviewId: REVIEW_ID, actorId: 'rpdu-1', outcome: 'REJECTED', note: '  Unsigned page 2  ' });
+  assert.equal(proposal.id, 'p-1');
+  const [update] = callsOf(db, 'technical_reviews', 'update');
+  const { nda_checked_at: checkedAt, ...patch } = opArgs(update, 'update')[0][0];
+  assert.ok(Number.isFinite(Date.parse(checkedAt)));
+  assert.deepEqual(patch, { nda_checked_by: 'rpdu-1', nda_check_outcome: 'REJECTED', nda_check_note: 'Unsigned page 2' });
+  assert.deepEqual(opArgs(update, 'eq'), [['id', REVIEW_ID], ['nda_uploaded_at', '2026-11-02T00:00:00Z']]);
+  assert.deepEqual(opArgs(update, 'is'), [['nda_check_outcome', null]]);
+});
+
+test('checkNda answers 409 when the NDA changed under the check, 400 on bad input, 404 for a missing seat and 409 when there is nothing to check', async () => {
+  const pending = ndaSeat({ nda_file_url: 'https://x/a.pdf', nda_uploaded_at: '2026-11-02T00:00:00Z' });
+  const raced = fakeDb({ detailed_proposals: { data: ndaGraph(pending), error: null }, technical_reviews: ndaReviews(pending, { data: [], error: null }) });
+  await assert.rejects(actions.checkNda(raced, { reviewId: REVIEW_ID, actorId: 'rpdu-1', outcome: 'VERIFIED', note: '' }), { status: 409, message: 'The NDA changed. Refresh and check again' });
+  for (const [seat, input, status] of [
+    [pending, { outcome: 'MAYBE' }, 400],
+    [pending, { outcome: 'REJECTED', note: '   ' }, 400],
+    [ndaSeat(), { outcome: 'VERIFIED' }, 409],
+    [{ ...pending, nda_check_outcome: 'VERIFIED' }, { outcome: 'VERIFIED' }, 409],
+    [null, { outcome: 'VERIFIED' }, 404],
+  ]) {
+    const db = fakeDb({ detailed_proposals: { data: ndaGraph(seat || pending), error: null }, technical_reviews: ndaReviews(seat) });
+    await assert.rejects(actions.checkNda(db, { reviewId: REVIEW_ID, actorId: 'rpdu-1', note: '', ...input }), { status });
+    assert.equal(callsOf(db, 'technical_reviews', 'update').length, 0, 'nothing written');
+  }
+});
+
+test('submitReview passes ndaVerified from the seat: an unchecked NDA refuses (409), a verified one reaches storage', async () => {
+  const checklist = Object.fromEntries(rules.ASSESSMENT_POINTS.map((point) => [point.id, { present: 'NA', pageRef: '', comment: '' }]));
+  const body = { recommendation: 'APPROVAL', checklist: JSON.stringify(checklist), remarks: 'A sufficiently long justification.' };
+  const files = { assessment_file: [ndaFile], action_sheet_file: [ndaFile] };
+  const run = (seat) => {
+    const db = withStorage(fakeDb({ detailed_proposals: { data: ndaGraph({ ...seat, status: 'PENDING' }), error: null }, technical_reviews: ndaReviews(seat) }), { uploadError: { message: 'stop here' } });
+    return { db, result: actions.submitReview(db, { reviewId: REVIEW_ID, userId: 'ev-1', body, files }) };
+  };
+  const unchecked = run(ndaSeat({ nda_file_url: 'https://x/a.pdf', nda_uploaded_at: '2026-11-02T00:00:00Z' }));
+  await assert.rejects(unchecked.result, { status: 409, message: 'Your NDA must be verified by RPDU before you can evaluate' });
+  assert.equal(unchecked.db.uploads.length, 0);
+  const verified = run(ndaSeat({ nda_file_url: 'https://x/a.pdf', nda_uploaded_at: '2026-11-02T00:00:00Z', nda_check_outcome: 'VERIFIED' }));
+  await assert.rejects(verified.result, { status: 503, message: /stop here/ });
+  assert.ok(verified.db.uploads.length > 0, 'the gate let a verified NDA through');
 });

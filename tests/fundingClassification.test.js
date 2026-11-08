@@ -47,7 +47,7 @@ test('classification chooses exact approved forms without guessing or coercing m
 });
 
 test('RPDU sees classification controls while blind output exposes only classification and template label', () => {
-  const row = proposal({ funding_classification: 'OUTSOURCE', reviews: [{ id: 'review', accepted_at: '2026-10-26T00:00:00Z', evaluator: { first_name: 'Hidden', last_name: 'Evaluator' } }] });
+  const row = proposal({ funding_classification: 'OUTSOURCE', reviews: [{ id: 'review', accepted_at: '2026-10-26T00:00:00Z', nda_check_outcome: 'VERIFIED', nda_file_url: 'https://x/nda.pdf', evaluator: { first_name: 'Hidden', last_name: 'Evaluator' } }] });
   const rpdu = queries.toRpduProposal(row);
   assert.equal(rpdu.fundingClassification, 'OUTSOURCE');
   assert.equal(rpdu.canSetFundingClassification, false);

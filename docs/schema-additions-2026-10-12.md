@@ -248,3 +248,34 @@ Replaces the trigger body a teammate created in the dashboard (never tracked in 
 ## 15. RPDU steps 1-6 and merge guards (2026-10-29; applied)
 
 See `rpdu-steps-1-6-schema-review.md`, `sql/rpdu_steps_1_6.sql`, and `sql/rpdu_merge_guards.sql`. Both scripts were applied with explicit user approval. The third-seat anonymity check now runs under the same database row lock as assignment. Post-AIHR replacement requires a fresh attestation and clears the old manuscript check. Root `schema.sql` includes the catalog-verified merged columns and certificate definition.
+
+## 16. Evaluator NDA gate (2026-11-08; `sql/evaluator_nda_gate.sql`)
+
+Status: applied 2026-11-08 by the user in the Supabase SQL editor (project `pirqttlfwbdxgudobhzr`); verified through the service-role client the same day (19 seats, all VERIFIED with the waived sentinel, FK `technical_reviews_nda_checked_by_fkey` resolves).
+
+```sql
+create type public.nda_check_outcome as enum ('VERIFIED', 'REJECTED');
+
+alter table public.technical_reviews
+  add column nda_file_url text,
+  add column nda_uploaded_at timestamptz,
+  add column nda_checked_at timestamptz,
+  add column nda_checked_by uuid references public.users(id),
+  add column nda_check_outcome public.nda_check_outcome,
+  add column nda_check_note text not null default '' check (length(nda_check_note) <= 2000),
+  add constraint technical_reviews_nda_check_consistent check (
+    (nda_checked_at is null and nda_checked_by is null and nda_check_outcome is null)
+    or (nda_checked_at is not null and nda_checked_by is not null and nda_check_outcome is not null and nda_file_url is not null)
+  );
+
+-- backfill: seats that accepted before the gate existed keep working
+update public.technical_reviews
+   set nda_check_outcome = 'VERIFIED', nda_checked_at = now(), nda_checked_by = assigned_by,
+       nda_file_url = coalesce(nda_file_url, 'waived:predates-nda-gate'), nda_uploaded_at = coalesce(nda_uploaded_at, accepted_at),
+       nda_check_note = 'Waived: seat accepted before the NDA gate existed (2026-11-08)'
+ where accepted_at is not null and nda_check_outcome is null;
+```
+
+(The file wraps this in `begin; ... commit;` with `if not exists` guards on the type, columns, and constraint.)
+
+**Why.** Evaluators could open the manuscript before accepting; the manager requires a signed NDA, checked by RPDU first. Seats that already accepted are backfilled as waived so nothing in flight breaks. Until the file runs, every `/api/pipeline` read fails because `GRAPH_SELECT` names the new columns (and the FK `technical_reviews_nda_checked_by_fkey`).

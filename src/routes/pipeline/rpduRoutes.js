@@ -128,6 +128,16 @@ router.put('/proposals/:id/revisions/:revisionId/check', requireRpduHead, async 
   } catch (error) { next(error); }
 });
 
+// RPDU/ADMIN verifies or rejects an evaluator's signed NDA (any RPDU staff member, not only the Head).
+router.put('/reviews/:reviewId/nda-check', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.reviewId)) return badId(res, 'review ID');
+    if (typeof req.body?.outcome !== 'string') return res.status(400).json({ success: false, message: '`outcome` must be VERIFIED or REJECTED.' });
+    const proposal = await actions.checkNda(req.db, { reviewId: req.params.reviewId, actorId: req.user.id, outcome: req.body.outcome, note: req.body.note });
+    res.json({ success: true, data: await proposalData(req, proposal) });
+  } catch (error) { next(error); }
+});
+
 router.put('/proposals/:id/anonymity', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');

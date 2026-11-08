@@ -191,7 +191,8 @@ const submitReview = async (db, { reviewId, userId, body, files }) => {
 
   const mine = (row.reviews || []).find((item) => item.id === reviewId);
   const hasSubmissionThisRound = (mine?.submissions || []).some((s) => s.round === row.current_round);
-  const gate = rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound, accepted: Boolean(mine?.accepted_at) });
+  const ndaVerified = rules.ndaStateFor({ acceptedAt: mine?.accepted_at, ndaFileUrl: mine?.nda_file_url, ndaCheckOutcome: mine?.nda_check_outcome }) === rules.NDA_STATE.VERIFIED;
+  const gate = rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound, accepted: Boolean(mine?.accepted_at), ndaVerified });
   if (!gate.ok) throw fail(409, gate.reason);
 
   const round = row.current_round;
@@ -253,6 +254,63 @@ const respondToInvitation = async (db, { reviewId, userId, body }) => {
   // The proponent-visible history note names neither the evaluator nor the reason (decision 5).
   await settlePanelAfterRemoval(db, { row, actorId: userId, note: 'Evaluator declined the invitation — panel incomplete' });
   return { accepted: false };
+};
+
+// ---- Evaluator NDA (signed undertaking) and RPDU's check -------------------
+
+const NDA_SEAT_SELECT = 'id, detailed_proposal_id, evaluator_id, accepted_at, nda_file_url, nda_uploaded_at, nda_check_outcome';
+const ndaStateOfSeat = (seat) => rules.ndaStateFor({ acceptedAt: seat.accepted_at, ndaFileUrl: seat.nda_file_url, ndaCheckOutcome: seat.nda_check_outcome });
+const loadNdaSeat = async (db, reviewId) => {
+  const { data: seat, error } = await db.from('technical_reviews').select(NDA_SEAT_SELECT).eq('id', reviewId).maybeSingle();
+  if (error) throw fail(503, `Unable to read the assignment: ${error.message}`);
+  return seat;
+};
+
+/** The evaluator uploads (or replaces, until RPDU verifies it) the signed NDA for an accepted seat; any earlier check is cleared. */
+const uploadNda = async (db, { reviewId, userId, file }) => {
+  const seat = await loadNdaSeat(db, reviewId);
+  if (!seat || seat.evaluator_id !== userId) throw fail(404, 'Assigned review not found.');
+  const row = await mustLoad(db, seat.detailed_proposal_id);
+  const gate = rules.canUploadNda({ proposalStatus: row.status, acceptedAt: seat.accepted_at, ndaState: ndaStateOfSeat(seat) });
+  if (!gate.ok) throw fail(409, gate.reason);
+  if (!file) throw fail(400, 'Attach the signed NDA.');
+
+  const previous = seat.nda_file_url && seat.nda_file_url !== rules.NDA_WAIVED_SENTINEL ? seat.nda_file_url : null;
+  const url = await storeReviewFile(db, reviewId, 0, 'nda', file);
+  const now = new Date().toISOString();
+  // Compare-and-set: never overwrite an NDA that RPDU verified while this upload was in flight.
+  const { data: updated, error } = await db.from('technical_reviews')
+    .update({ nda_file_url: url, nda_uploaded_at: now, nda_checked_at: null, nda_checked_by: null, nda_check_outcome: null, nda_check_note: '' })
+    .eq('id', reviewId).or('nda_check_outcome.is.null,nda_check_outcome.eq.REJECTED')
+    .select('id');
+  if (error || !updated?.length) {
+    await removeStoredFiles(db, [url]);
+    if (error) throw fail(503, `Unable to save the NDA: ${error.message}`);
+    throw fail(409, 'The NDA was already verified');
+  }
+  // Only once the CAS has won, so a concurrent verifier never loses the file it looked at.
+  if (previous) await removeStoredFiles(db, [previous]);
+  return queries.toBlindReview(await mustLoad(db, row.id), reviewId);
+};
+
+/** RPDU/ADMIN verifies or rejects (with a reason) the uploaded NDA of one seat. */
+const checkNda = async (db, { reviewId, actorId, outcome, note }) => {
+  const seat = await loadNdaSeat(db, reviewId);
+  if (!seat) throw fail(404, 'Assignment not found.');
+  const row = await mustLoad(db, seat.detailed_proposal_id);
+  const input = rules.validateNdaCheckInput({ outcome, note });
+  if (!input.ok) throw fail(400, input.errors.join('. '));
+  const gate = rules.canCheckNda({ proposalStatus: row.status, ndaState: ndaStateOfSeat(seat) });
+  if (!gate.ok) throw fail(409, gate.reason);
+
+  // Compare-and-set on the upload we looked at: a re-upload or a concurrent check makes this match zero rows.
+  const { data: updated, error } = await db.from('technical_reviews')
+    .update({ nda_checked_at: new Date().toISOString(), nda_checked_by: actorId, nda_check_outcome: input.value.outcome, nda_check_note: input.value.note })
+    .eq('id', reviewId).eq('nda_uploaded_at', seat.nda_uploaded_at).is('nda_check_outcome', null)
+    .select('id');
+  if (error) throw fail(503, `Unable to save the NDA check: ${error.message}`);
+  if (!updated?.length) throw fail(409, 'The NDA changed. Refresh and check again');
+  return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
 // ---- Proponent ------------------------------------------------------------
@@ -463,4 +521,5 @@ module.exports = {
   updateAfterAihr,
   fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, reconcileRound, submitReview,
   submitDetailedProposal, uploadRevision, checkRevision, checkAnonymity, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
+  uploadNda, checkNda,
 };

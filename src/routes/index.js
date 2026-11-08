@@ -15,7 +15,6 @@ const callRoutes = require('./admin/callRoutes');
 const letterRoutes = require('./rpdu/letterRoutes');
 const contractRoutes = require('./rpdu/contractRoutes');
 const screeningRoutes = require('./rpdu/screeningRoutes');
-const evaluatorReviewRoutes = require('./evaluator/reviewRoutes');
 const inceptionRoutes = require('./rpdu/inceptionRoutes');
 
 // ==============================================================================
@@ -41,7 +40,6 @@ router.use('/letters', letterRoutes);
 router.use('/contracts', contractRoutes);
 router.use('/screening', screeningRoutes);
 router.use('/proposal-tracking', require('./rpdu/proposalTrackingRoutes'));
-router.use('/evaluator/reviews', evaluatorReviewRoutes);
 router.use('/scheduling', inceptionRoutes);
 router.use('/inception', inceptionRoutes);
 router.use('/pipeline', require('./pipeline'));
