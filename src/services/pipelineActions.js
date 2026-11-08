@@ -499,6 +499,26 @@ const checkAnonymity = async (db, { proposalId, actorId, checked, expectedUpdate
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
+/** RPDU sets (or changes) the project period after the technical review; locked once the contract is notarized. Never changes status. */
+const setProjectPeriod = async (db, { proposalId, actorId, body }) => {
+  const row = await mustLoad(db, proposalId);
+  const hadPeriod = rules.hasProjectPeriod(row);
+  const gate = rules.canSetProjectPeriod({ status: row.status, hasPeriod: hadPeriod, contractNotarized: Boolean(one(row.contract)?.is_notarized) });
+  if (!gate.ok) throw fail(409, gate.reason);
+  const input = rules.validateProjectPeriodInput(body || {});
+  if (!input.ok) throw fail(400, input.errors.join('. '));
+  const { startDate, durationMonths, endDate } = input.value;
+  const now = new Date().toISOString();
+  const saved = await write(db.from('detailed_proposals')
+    .update({ implementation_start: startDate, duration_months: durationMonths, implementation_end: endDate, duration_set_by: actorId, duration_set_at: now, updated_at: now })
+    .eq('id', row.id).eq('status', row.status)
+    .select('id'), 'the project period');
+  if (!saved?.length) throw fail(409, 'The proposal changed. Refresh and try again');
+  const note = `Project period ${hadPeriod ? 'changed' : 'set'}: ${startDate} → ${endDate} (${durationMonths} months)`;
+  await appendHistory(db, { proposalId: row.id, status: row.status, round: row.current_round, note, by: actorId });
+  return queries.toRpduProposal(await mustLoad(db, row.id));
+};
+
 const forwardToReo = async (db, { proposalId, actorId }) => {
   const row = await mustLoad(db, proposalId);
   const { gateway } = queries.toRpduProposal(row);
@@ -683,6 +703,6 @@ const postClarification = async (db, { proposalId, round, userId, role, body }) 
 module.exports = {
   updateAfterAihr,
   fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, syncSeatStatuses, reconcileRound, submitReview,
-  submitDetailedProposal, uploadRevision, checkRevision, checkAnonymity, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
+  submitDetailedProposal, uploadRevision, checkRevision, checkAnonymity, setProjectPeriod, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
   uploadNda, checkNda, generateActionSheetFiles, saveSummary, publishSummary,
 };

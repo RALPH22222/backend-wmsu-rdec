@@ -312,3 +312,31 @@ alter table public.round_summaries enable row level security;  -- no policies: s
 (The file uses `create table if not exists`; the enum statement runs alone, outside any transaction.)
 
 **Why.** The manager requires the Head's compiled evaluation summary before results reach the proponent. When the third evaluator submits, the proposal enters `AWAITING_SUMMARY` and the seats stay `PENDING` until the summary is published, so the Letter Desk certificate trigger and the tracker cannot fire early. No backfill: rounds closed before this change keep their raw feedback. The FKs `round_summaries_published_by_fkey` and `round_summaries_prepared_by_fkey` use the Postgres default names because `GRAPH_SELECT` embeds the former.
+
+
+## 18. Project period (2026-11-08; `sql/project_period.sql`)
+
+Status: applied 2026-11-08 through the Supabase Management API (project `pirqttlfwbdxgudobhzr`); columns, `detailed_proposals_project_period_complete` and `detailed_proposals_duration_set_by_fkey` verified.
+
+```sql
+alter table public.detailed_proposals
+  add column if not exists implementation_start date,
+  add column if not exists duration_months integer check (duration_months between 1 and 60),
+  add column if not exists implementation_end date,
+  add column if not exists duration_set_by uuid references public.users(id),
+  add column if not exists duration_set_at timestamptz;
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'detailed_proposals_project_period_complete') then
+    alter table public.detailed_proposals add constraint detailed_proposals_project_period_complete check (
+      (implementation_start is null and duration_months is null and implementation_end is null and duration_set_by is null and duration_set_at is null)
+      or (implementation_start is not null and duration_months is not null and implementation_end is not null and duration_set_by is not null and duration_set_at is not null and implementation_end > implementation_start)
+    );
+  end if;
+end $$;
+```
+
+`duration_set_by` is declared inline, so the FK is named `detailed_proposals_duration_set_by_fkey`, which `GRAPH_SELECT` embeds.
+
+**Why.** RPDU decides the project period (start date and duration in months) after the technical review. Until now the Professional Service Contract took its dates from the LIB at render time, so they drifted on every read; the stored period makes them stable. All five columns are set together or not at all (the check constraint). No backfill: existing proposals have no period, and the contract gate applies to them too.

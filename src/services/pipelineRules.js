@@ -1,4 +1,5 @@
 // Pure pipeline rules: no I/O, no Supabase. Mirrors wmsu-rdec/src/lib/proposalPipeline.ts vocabulary.
+const { isIsoDate, projectPeriodEnd, MIN_DURATION_MONTHS, MAX_DURATION_MONTHS } = require('./projectPeriod');
 const MAX_EVALUATORS_PER_PROPOSAL = 3;
 const INVITATION_TEMPLATE_CODE = 'WMSU-RPDU-LET-003.00';
 // Manuscript anonymity gate: the proponent attests that the file names no one, and RPDU confirms it before the panel is completed.
@@ -399,6 +400,31 @@ const isPlaceholderUrl = (url, supabaseUrl) => {
 /** A review round from a route parameter or body: a positive integer of at most six digits, else null. */
 const parseRound = (value) => (/^[1-9][0-9]{0,5}$/.test(String(value ?? '')) ? Number(value) : null);
 
+// Project duration: set once the technical review is over, editable until the contract is notarized.
+const PROJECT_PERIOD_STATUSES = new Set([STATUS.APPROVED, STATUS.FORWARDED_TO_REO]);
+
+/** RPDU may set the project period after the technical review, unless a period exists and the contract is notarized. */
+const canSetProjectPeriod = ({ status, hasPeriod, contractNotarized }) => {
+  if (!PROJECT_PERIOD_STATUSES.has(status)) return { ok: false, reason: 'The project period is set after the technical review' };
+  if (hasPeriod && contractNotarized) return { ok: false, reason: 'The contract is notarized; the project period is locked' };
+  return { ok: true };
+};
+
+/** Start date (YYYY-MM-DD) and whole months (number or numeric string, 1 to 60); returns the integer months and the end date. */
+const validateProjectPeriodInput = ({ startDate, durationMonths } = {}) => {
+  const errors = [];
+  const start = trimmed(startDate);
+  if (!isIsoDate(start)) errors.push('Start date must be a valid date (YYYY-MM-DD)');
+  const raw = typeof durationMonths === 'number' ? String(durationMonths) : trimmed(durationMonths);
+  const months = /^[0-9]{1,3}$/.test(raw) ? Number(raw) : NaN;
+  if (!(months >= MIN_DURATION_MONTHS && months <= MAX_DURATION_MONTHS)) errors.push(`Duration must be a whole number of months between ${MIN_DURATION_MONTHS} and ${MAX_DURATION_MONTHS}`);
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, value: { startDate: start, durationMonths: months, endDate: projectPeriodEnd(start, months) } };
+};
+
+/** A detailed proposal row has a project period once `implementation_start` is set. */
+const hasProjectPeriod = (row) => Boolean(row && row.implementation_start);
+
 module.exports = {
   MAX_EVALUATORS_PER_PROPOSAL, INVITATION_TEMPLATE_CODE, ANONYMITY_ATTESTATION_LABEL, ANONYMITY_GATE_REASON, STATUS, ALLOWED_TRANSITIONS, RECOMMENDATIONS,
   REVIEW_STATUS_FOR_RECOMMENDATION, BLIND_LABELS, ASSESSMENT_GROUPS, ASSESSMENT_POINTS, PRESENCE_VALUES,
@@ -412,4 +438,5 @@ module.exports = {
   validateActionSheetInput, validateDeclineInput, validateClarificationBody, countAwaitingReply, parseRound,
   NDA_STATE, NDA_WAIVED_SENTINEL, MAX_NDA_NOTE, ndaStateFor, canUploadNda, canCheckNda, canViewManuscript, validateNdaCheckInput,
   MAX_SUMMARY_REMARKS, MAX_COVER_NOTE, canSaveSummary, canPublishSummary, validateSummaryInput, buildSummarySeed,
+  canSetProjectPeriod, validateProjectPeriodInput, hasProjectPeriod,
 };

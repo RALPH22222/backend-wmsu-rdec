@@ -329,6 +329,8 @@ const getContractsHandler = async (req, res, next) => {
           department: deptName,
           detailedProposalId: detail?.id || null,
           contractData: autofill?.contractData || null,
+          projectPeriodSource: autofill?.projectPeriodSource || 'lib',
+          hasProjectPeriod: Boolean(autofill?.hasProjectPeriod),
           contract: contract ? {
             id: contract.id,
             contractFileUrl: contract.contract_file_url,
@@ -397,6 +399,8 @@ const postPreviewHandler = async (req, res, next) => {
         recipientName: autofill.studyLeader,
         finalApprovedBudget: autofill.finalApprovedBudget,
         isBudgetApproved: autofill.isBudgetApproved,
+        projectPeriodSource: autofill.projectPeriodSource || 'lib',
+        hasProjectPeriod: Boolean(autofill.hasProjectPeriod),
       },
     });
   } catch (error) { next(error); }
@@ -412,6 +416,7 @@ const postDownloadPdfHandler = async (req, res, next) => {
     if (!autofill) throw fail(404, 'Proposal not found.');
     const { concept, proponent: user, psc: existingPsc } = autofill;
     if (concept.proponent_id !== req.user.id) throw fail(403, 'Unauthorized access to this proposal.');
+    if (!autofill.hasProjectPeriod) throw fail(409, 'Set the project duration on the evaluation page before preparing the contract.');
 
     const storedHtml = existingPsc?.contract_file_url || '';
     const savedSignatures = extractSignaturesFromHtml(storedHtml);
@@ -459,6 +464,7 @@ const postDownloadDocxHandler = async (req, res, next) => {
     if (!autofill) throw fail(404, 'Proposal not found.');
     const { concept, proponent: user, psc: existingPsc } = autofill;
     if (concept.proponent_id !== req.user.id) throw fail(403, 'Unauthorized access to this proposal.');
+    if (!autofill.hasProjectPeriod) throw fail(409, 'Set the project duration on the evaluation page before preparing the contract.');
 
     const storedHtml = existingPsc?.contract_file_url || '';
     const savedSignatories = extractSignatoriesFromHtml(storedHtml);

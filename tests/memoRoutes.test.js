@@ -250,3 +250,13 @@ test('recalling a generated memo removes its row and stored file', async () => {
   assert.equal(state.uploads.size, 0);
   assert.equal((await request(`/${memo.id}`, 'owner')).status, 404);
 });
+
+test('recipient project details carry the RPDU-set implementation dates', async () => {
+  let proposal = (await (await request('/recipients')).json()).data.proposals[0];
+  assert.equal(proposal.implementationStart, null);
+  assert.equal(proposal.implementationEnd, null);
+  Object.assign(state.tables.concept_proposals[0].detailed_proposals, { implementation_start: '2027-02-01', implementation_end: '2028-07-31' });
+  proposal = (await (await request('/recipients')).json()).data.proposals[0];
+  assert.equal(proposal.implementationStart, '2027-02-01');
+  assert.equal(proposal.implementationEnd, '2028-07-31');
+});

@@ -24,6 +24,18 @@ const todayInManila = () => {
   return `${part('year')}-${part('month')}-${part('day')}`;
 };
 
+const PERIOD_MISSING_MESSAGE = 'Set the project duration on the evaluation page before preparing the contract.';
+
+// RPDU's stored project period always wins over client-sent contract dates (a stale tab may echo LIB guesses).
+const lockProjectPeriod = (merged, autofill) => (autofill?.hasProjectPeriod
+  ? {
+      ...merged,
+      startDate: autofill.contractData.startDate,
+      endDate: autofill.contractData.endDate,
+      durationMonths: autofill.contractData.durationMonths,
+    }
+  : merged);
+
 const digest = (html) => crypto.createHash('sha256').update(html).digest('hex');
 const cleanName = (value) => (typeof value === 'string' ? value.trim() : '');
 
@@ -249,14 +261,15 @@ router.post('/download-docx', async (req, res, next) => {
         const actor = await single(db.from('users').select('role').eq('id', req.user.id).maybeSingle());
         if (!['RPDU', 'ADMIN'].includes(actor?.role)) throw fail(404, 'Proposal not found.');
       }
+      if (!autofill.hasProjectPeriod) throw fail(409, PERIOD_MISSING_MESSAGE);
     }
 
-    const mergedContractData = {
+    const mergedContractData = lockProjectPeriod({
       ...(autofill?.contractData || {}),
       ...Object.fromEntries(
         Object.entries(contractData || {}).filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== '')
       ),
-    };
+    }, autofill);
 
     const mergedSignatories = {
       ...(autofill?.signatories || {}),
@@ -332,13 +345,23 @@ router.get('/contract-context/:conceptId', async (req, res, next) => {
       isBudgetApproved,
       budgetSource,
       routedForPresidentSignature,
+      hasProjectPeriod,
+      projectPeriodSource,
+      detailedProposalId,
     } = autofill;
 
     res.json({
       success: true,
       data: {
         contractData,
-        missingFields: [],
+        projectPeriod: hasProjectPeriod ? {
+          startDate: contractData.startDate,
+          durationMonths: Number(contractData.durationMonths),
+          endDate: contractData.endDate,
+        } : null,
+        projectPeriodSource,
+        detailedProposalId,
+        missingFields: hasProjectPeriod ? [] : ['projectPeriod'],
         lockedFields: [],
         studyLeader,
         proposalTitle,
@@ -366,7 +389,7 @@ router.get('/sources', async (req, res, next) => {
 
     const [screenings, details, reviews, issued, revisions, clearances, pscs, allocations] = await Promise.all([
       rows(db.from('preliminary_screenings').select('proposal_id,decision,rejection_reason,reviewed_at').in('proposal_id', conceptIds)),
-      rows(db.from('detailed_proposals').select('id,concept_proposal_id,detailed_file_url').in('concept_proposal_id', conceptIds)),
+      rows(db.from('detailed_proposals').select('id,concept_proposal_id,detailed_file_url,implementation_start,duration_months,implementation_end').in('concept_proposal_id', conceptIds)),
       rows(db.from('technical_reviews').select('id,detailed_proposal_id,evaluator_id,status,assessment_file_url,action_sheet_url,updated_at')),
       rows(db.from('official_letters').select('concept_proposal_id,template_code,recipient_id').in('concept_proposal_id', conceptIds)),
       rows(db.from('proposal_revisions').select('id,detailed_proposal_id,revision_number,revised_file_url,revision_history_file_url,submitted_at').order('revision_number', { ascending: false }).order('submitted_at', { ascending: false }).order('id', { ascending: false })),
@@ -388,6 +411,7 @@ router.get('/sources', async (req, res, next) => {
       const hasClearance = Boolean(detail && clearances.some((item) => item.detailed_proposal_id === detail.id));
       const hasPsc = Boolean(detail && pscs.some((item) => item.detailed_proposal_id === detail.id));
       const isBudgetApproved = Boolean(alloc?.is_approved);
+      const projectPeriodSet = Boolean(detail?.implementation_start);
       const hasSignedBudget = isBudgetApproved;
       const issuedCodes = issued.filter((item) => item.concept_proposal_id === proposal.id);
       const finalApprovedBudget = Number(alloc?.total_approved_amount) || Number(proposal.proposed_budget) || 180000;
@@ -406,12 +430,14 @@ router.get('/sources', async (req, res, next) => {
         certificateReady: hasClearance,
         contractReady: isBudgetApproved,
         contractIssued: hasPsc,
+        projectPeriodSet,
         prerequisites: {
           screeningPassed: Boolean(screening && screening.decision === 'PASS'),
           technicalClearanceApproved: hasClearance,
           budgetAllocated: Boolean(alloc),
           lineItemBudgetSigned: isBudgetApproved,
           eligibleForContract: isBudgetApproved,
+          projectPeriodSet,
         },
         certificateAttachments: [],
         reviewers: proposalReviews.map((item) => ({ reviewId: item.id, name: names.get(item.evaluator_id) || 'Reviewer', issued: false })),
@@ -513,12 +539,12 @@ const validateInput = async (db, input) => {
 
   // Step 9.1 PSC Template Autofill Engine: Merge database-pulled Final Approved Budget, Proponent Name, and Proposal Title
   const resolvedContractData = isContract
-    ? {
+    ? lockProjectPeriod({
         ...(pscAutofill?.contractData || {}),
         ...Object.fromEntries(
           Object.entries(input.contractData || {}).filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== '')
         ),
-      }
+      }, pscAutofill)
     : input.contractData || {};
 
   const html = renderLetter({
@@ -536,6 +562,7 @@ const validateInput = async (db, input) => {
   return {
     conceptId, templateCode, letterDate, recipientId: recipient.id,
     variables, html, hash: digest(html),
+    ...(isContract ? { pscAutofill, detail } : {}),
   };
 };
 
@@ -555,16 +582,10 @@ router.post('/issue', async (req, res, next) => {
 
     // Professional Service Contracts are stored in professional_service_contracts
     if (isContract) {
-      let detail = await single(req.lettersDb.from('detailed_proposals').select('id').eq('concept_proposal_id', conceptId).maybeSingle());
-      if (!detail) {
-        const { data: newDetail, error: detailErr } = await req.lettersDb.from('detailed_proposals').insert({
-          concept_proposal_id: conceptId,
-          proponent_id: letter.recipientId,
-          detailed_file_url: `https://wmsu-rdec.ph/proposals/${conceptId}/detailed.pdf`,
-        }).select('id').single();
-        if (detailErr) throw fail(503, `Could not initialize proposal details: ${detailErr.message}`);
-        detail = newDetail;
-      }
+      if (!letter.pscAutofill?.detail) throw fail(409, 'Detailed proposal not found.');
+      if (!letter.pscAutofill.hasProjectPeriod) throw fail(409, PERIOD_MISSING_MESSAGE);
+      const { detail } = letter;
+      if (!detail?.id) throw fail(409, 'Detailed proposal not found.');
 
       const existingPsc = await single(req.lettersDb.from('professional_service_contracts').select('id')
         .eq('detailed_proposal_id', detail.id).maybeSingle());

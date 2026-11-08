@@ -19,6 +19,9 @@ const GRAPH_SELECT = `
   concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, screening:preliminary_screenings(decision), aihr:aihr_results(verdict,presented_on,remarks,scoresheet_file_url,logged_at), en_banc:en_banc_decisions(outcome), letters:official_letters(id, template_code, reviewIds:template_variables->reviewIds)),
   anonymity_attested_at, anonymity_checked_by, anonymity_checked_at,
   anonymity_checker:users!detailed_proposals_anonymity_checked_by_fkey(first_name, middle_name, last_name, suffix),
+  implementation_start, duration_months, implementation_end, duration_set_by, duration_set_at,
+  duration_setter:users!detailed_proposals_duration_set_by_fkey(first_name, middle_name, last_name, suffix),
+  contract:professional_service_contracts(id, is_notarized),
   proponent:users!detailed_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
   reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, accepted_at, created_at, updated_at,
     nda_file_url, nda_uploaded_at, nda_checked_at, nda_checked_by, nda_check_outcome, nda_check_note,
@@ -216,6 +219,14 @@ const ndaOf = (review, row, { forEvaluator }) => {
 // An evaluator whose seat cannot view the manuscript gets every revision with its three files nulled.
 const withheld = (r) => ({ ...r, revisedFileUrl: null, actionSheetFileUrl: null, revisionHistoryFileUrl: null });
 
+// The project period (set by RPDU after the technical review). RPDU also sees who set it; evaluators never see it.
+const projectPeriodOf = (row, withSetter) => {
+  if (!rules.hasProjectPeriod(row)) return null;
+  const period = { startDate: row.implementation_start, durationMonths: row.duration_months ?? null, endDate: row.implementation_end || null };
+  return withSetter ? { ...period, setBy: fullName(one(row.duration_setter)) || null, setAt: row.duration_set_at || null } : period;
+};
+const contractNotarizedOf = (row) => Boolean(one(row.contract)?.is_notarized);
+
 const toRpduProposal = (row) => {
   const panel = sortedReviews(row).map((review) => {
     const submissions = submissionsOf(review);
@@ -254,6 +265,9 @@ const toRpduProposal = (row) => {
     proponent: { id: row.proponent_id, name: fullName(one(row.proponent)) || 'Unknown proponent', department: departmentOf(one(row.proponent)) },
     panel,
     anonymity: anonymityOf(row, true),
+    projectPeriod: projectPeriodOf(row, true),
+    contractNotarized: contractNotarizedOf(row),
+    canSetProjectPeriod: Boolean(row.concept_proposal_id) && rules.canSetProjectPeriod({ status: row.status, hasPeriod: rules.hasProjectPeriod(row), contractNotarized: contractNotarizedOf(row) }).ok,
     revisions,
     clearance: clearance ? { issuedAt: clearance.issued_at } : null,
     gateway: rules.canForwardToReo({ status: row.status, currentRound: row.current_round, reviews: panel, revisions: revisions.map((r) => ({ checkedAt: r.check?.checkedAt || null })), hasClearance: Boolean(clearance) }),
@@ -322,6 +336,7 @@ const toProponentProposal = (row) => {
     aihrOutcome: one(one(row.concept)?.aihr)?.verdict || null,
     canUploadRevision: rules.canUploadRevision(row.status).ok,
     anonymity: anonymityOf(row, false),
+    projectPeriod: projectPeriodOf(row, false),
     revisions: revisionsOf(row),
     feedback: rounds.map((round) => ({
       round,

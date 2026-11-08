@@ -57,7 +57,7 @@ const fetchPscAutofillContext = async (db, conceptId) => {
 
   const { data: detail } = await db
     .from('detailed_proposals')
-    .select('id')
+    .select('id, implementation_start, duration_months, implementation_end')
     .eq('concept_proposal_id', conceptId)
     .maybeSingle();
 
@@ -151,13 +151,24 @@ const fetchPscAutofillContext = async (db, conceptId) => {
       ? Number(concept.proposed_budget)
       : 180000;
 
-  const durationMonths =
-    libMetadata?.projectDuration && String(libMetadata.projectDuration).includes('2') ? '24' : '12';
-
-  const startDate = todayInManila();
-  const endObj = new Date(`${startDate}T12:00:00Z`);
-  endObj.setUTCMonth(endObj.getUTCMonth() + Number(durationMonths));
-  const endDate = endObj.toISOString().split('T')[0];
+  // The project period set by RPDU on the evaluation page wins; the LIB guess is only a fallback.
+  const hasProjectPeriod = Boolean(detail?.implementation_start);
+  const projectPeriodSource = hasProjectPeriod ? 'rpdu' : 'lib';
+  let durationMonths;
+  let startDate;
+  let endDate;
+  if (hasProjectPeriod) {
+    durationMonths = String(detail.duration_months);
+    startDate = detail.implementation_start;
+    endDate = detail.implementation_end;
+  } else {
+    durationMonths =
+      libMetadata?.projectDuration && String(libMetadata.projectDuration).includes('2') ? '24' : '12';
+    startDate = todayInManila();
+    const endObj = new Date(`${startDate}T12:00:00Z`);
+    endObj.setUTCMonth(endObj.getUTCMonth() + Number(durationMonths));
+    endDate = endObj.toISOString().split('T')[0];
+  }
 
   const coResearchersList = Array.isArray(libMetadata?.coResearchers)
     ? libMetadata.coResearchers.filter(Boolean).join(', ')
@@ -198,6 +209,9 @@ const fetchPscAutofillContext = async (db, conceptId) => {
     concept,
     proponent,
     detail,
+    detailedProposalId: detail?.id || null,
+    hasProjectPeriod,
+    projectPeriodSource,
     psc,
     budgetAlloc,
     libMetadata,

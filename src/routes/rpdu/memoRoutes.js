@@ -104,6 +104,7 @@ const PROJECT_SELECT = `
   users:proponent_id (first_name, last_name, college_department, departments:department_id (name)),
   preliminary_screenings!inner (decision),
   detailed_proposals (
+    implementation_start, implementation_end,
     budget_allocations (total_approved_amount, is_approved, budget_line_items (category, description, amount)),
     project_implementations (inception_meeting_date)
   )
@@ -130,6 +131,8 @@ const projectDetails = (row) => {
       return [{ category: item.category, description: details?.description || item.description, amount: item.amount }];
     }),
     inceptionMeetingDate: first(detailed?.project_implementations)?.inception_meeting_date || null,
+    implementationStart: detailed?.implementation_start || null,
+    implementationEnd: detailed?.implementation_end || null,
   };
 };
 

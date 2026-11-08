@@ -397,3 +397,37 @@ test('buildSummarySeed reuses the action sheet seed', () => {
   assert.equal(seed.points.objectives, rules.buildActionSheetSeed(evaluations).points.objectives);
   assert.equal(seed.remarks, rules.buildActionSheetSeed(evaluations).otherComments);
 });
+
+test('canSetProjectPeriod opens after the technical review and locks once the contract is notarized', () => {
+  const STATUS_REASON = 'The project period is set after the technical review';
+  const LOCK_REASON = 'The contract is notarized; the project period is locked';
+  for (const status of ['APPROVED', 'FORWARDED_TO_REO']) {
+    assert.deepEqual(rules.canSetProjectPeriod({ status, hasPeriod: false, contractNotarized: true }), { ok: true });
+    assert.deepEqual(rules.canSetProjectPeriod({ status, hasPeriod: true, contractNotarized: false }), { ok: true });
+    assert.deepEqual(rules.canSetProjectPeriod({ status, hasPeriod: false, contractNotarized: false }), { ok: true });
+    assert.deepEqual(rules.canSetProjectPeriod({ status, hasPeriod: true, contractNotarized: true }), { ok: false, reason: LOCK_REASON });
+  }
+  for (const status of ['UNDER_REVIEW', 'AWAITING_SUMMARY', 'REJECTED']) {
+    assert.deepEqual(rules.canSetProjectPeriod({ status, hasPeriod: false, contractNotarized: false }), { ok: false, reason: STATUS_REASON });
+  }
+});
+
+test('validateProjectPeriodInput normalises months and computes the end date', () => {
+  const DATE_ERROR = 'Start date must be a valid date (YYYY-MM-DD)';
+  const MONTHS_ERROR = 'Duration must be a whole number of months between 1 and 60';
+  assert.deepEqual(rules.validateProjectPeriodInput({ startDate: '2027-01-05', durationMonths: '12' }), { ok: true, value: { startDate: '2027-01-05', durationMonths: 12, endDate: '2028-01-04' } });
+  assert.deepEqual(rules.validateProjectPeriodInput({ startDate: '2027-01-31', durationMonths: 1 }), { ok: true, value: { startDate: '2027-01-31', durationMonths: 1, endDate: '2027-02-27' } });
+  assert.deepEqual(rules.validateProjectPeriodInput({ startDate: 'bad', durationMonths: 12 }), { ok: false, errors: [DATE_ERROR] });
+  for (const durationMonths of [0, 61, '1.5', 1.5, '', 'abc', null, undefined, '0', '61']) {
+    assert.deepEqual(rules.validateProjectPeriodInput({ startDate: '2027-01-05', durationMonths }), { ok: false, errors: [MONTHS_ERROR] }, String(durationMonths));
+  }
+  assert.deepEqual(rules.validateProjectPeriodInput({ startDate: 'bad', durationMonths: 0 }), { ok: false, errors: [DATE_ERROR, MONTHS_ERROR] });
+  assert.deepEqual(rules.validateProjectPeriodInput(), { ok: false, errors: [DATE_ERROR, MONTHS_ERROR] });
+});
+
+test('hasProjectPeriod is true when implementation_start is set', () => {
+  assert.equal(rules.hasProjectPeriod({ implementation_start: '2027-01-05' }), true);
+  assert.equal(rules.hasProjectPeriod({ implementation_start: null }), false);
+  assert.equal(rules.hasProjectPeriod({}), false);
+  assert.equal(rules.hasProjectPeriod(null), false);
+});

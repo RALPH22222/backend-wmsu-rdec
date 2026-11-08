@@ -132,6 +132,7 @@ Technical evaluation pipeline for detailed proposals. Every route requires a Sup
 | `POST` | `/api/pipeline/proposals/:id/reviews` | RPDU, ADMIN | Assigns an evaluator (`{ evaluatorId }`); at most 3 per proposal |
 | `DELETE` | `/api/pipeline/reviews/:reviewId` | RPDU, ADMIN | Removes an evaluator who has not yet submitted |
 | `PUT` | `/api/pipeline/proposals/:id/anonymity` | RPDU, ADMIN | Records or clears RPDU's manuscript anonymity check (`{ checked }`); the third evaluator cannot be assigned until it is recorded |
+| `PUT` | `/api/pipeline/proposals/:id/project-period` | RPDU, ADMIN | Sets the project period after the technical review; locked once the contract is notarized (`{ startDate, durationMonths }`) |
 | `PUT` | `/api/pipeline/reviews/:reviewId/nda-check` | RPDU, ADMIN | Verifies or rejects an evaluator's uploaded NDA (`{ outcome: 'VERIFIED' | 'REJECTED', note? }`, a rejection needs a note); 409 when the NDA was re-uploaded or checked meanwhile |
 | `PUT` | `/api/pipeline/proposals/:id/revisions/:revisionId/check` | RPDU, ADMIN | Records or clears the cross-check of a revision against its action sheet (`{ checked, note? }`); locked once the proposal is rejected or forwarded |
 | `POST` | `/api/pipeline/proposals/:id/forward` | RPDU, ADMIN | Forwards an approved proposal to the Research Ethics Office once every gateway item passes (409 with `items` otherwise) |

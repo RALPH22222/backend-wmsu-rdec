@@ -657,3 +657,59 @@ test('publishSummary: when another request already applied the same outcome, the
   await actions.publishSummary(done, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody });
   assert.equal(callsOf(done, 'detailed_proposals', 'update').length, 0);
 });
+
+const periodRow = (extra = {}) => ({ id: 'p-1', status: 'APPROVED', current_round: 2, proponent_id: 'prop-1', reviews: [], revisions: [], history: [], contract: null, ...extra });
+const periodDb = (row, updated = { data: [{ id: 'p-1' }], error: null }) => fakeDb({
+  detailed_proposals: (call) => (has(call, 'update') ? updated : { data: row, error: null }),
+  detailed_proposal_status_history: { data: { id: 'h-1' }, error: null },
+});
+const patchOf = (call) => call.ops.find(([op]) => op === 'update')[1];
+const insertOf = (call) => call.ops.find(([op]) => op === 'insert')[1];
+
+test('setProjectPeriod writes the period with a status compare-and-set and records a "set" history row', async () => {
+  const db = periodDb(periodRow());
+  const result = await actions.setProjectPeriod(db, { proposalId: 'p-1', actorId: 'rpdu-1', body: { startDate: '2027-01-15', durationMonths: '12' } });
+  assert.equal(result.id, 'p-1');
+  const [update] = callsOf(db, 'detailed_proposals', 'update');
+  const patch = patchOf(update);
+  assert.equal(patch.implementation_start, '2027-01-15');
+  assert.equal(patch.duration_months, 12);
+  assert.equal(patch.implementation_end, '2028-01-14');
+  assert.equal(patch.duration_set_by, 'rpdu-1');
+  assert.ok(Number.isFinite(Date.parse(patch.duration_set_at)));
+  assert.equal(patch.updated_at, patch.duration_set_at);
+  assert.equal('status' in patch, false, 'never changes status');
+  const eqs = update.ops.filter(([op]) => op === 'eq').map(([, col, val]) => [col, val]);
+  assert.deepEqual(eqs, [['id', 'p-1'], ['status', 'APPROVED']]);
+  const [history] = callsOf(db, 'detailed_proposal_status_history', 'insert');
+  assert.deepEqual(insertOf(history), { detailed_proposal_id: 'p-1', status: 'APPROVED', round: 2, note: 'Project period set: 2027-01-15 → 2028-01-14 (12 months)', changed_by: 'rpdu-1' });
+});
+
+test('setProjectPeriod records "changed" when a period already exists', async () => {
+  const db = periodDb(periodRow({ status: 'FORWARDED_TO_REO', implementation_start: '2027-01-15', duration_months: 12, implementation_end: '2028-01-14', contract: { id: 'psc-1', is_notarized: false } }));
+  await actions.setProjectPeriod(db, { proposalId: 'p-1', actorId: 'rpdu-1', body: { startDate: '2027-02-01', durationMonths: 6 } });
+  const [history] = callsOf(db, 'detailed_proposal_status_history', 'insert');
+  assert.equal(insertOf(history).note, 'Project period changed: 2027-02-01 → 2027-07-31 (6 months)');
+  assert.equal(insertOf(history).status, 'FORWARDED_TO_REO');
+});
+
+test('setProjectPeriod refuses a locked or open proposal (409) and bad input (400) without writing', async () => {
+  const cases = [
+    [periodRow({ implementation_start: '2027-01-15', duration_months: 12, implementation_end: '2028-01-14', contract: [{ id: 'psc-1', is_notarized: true }] }), { startDate: '2027-02-01', durationMonths: 6 }, 409],
+    [periodRow({ status: 'UNDER_REVIEW' }), { startDate: '2027-02-01', durationMonths: 6 }, 409],
+    [periodRow(), { startDate: '2027-02-30', durationMonths: 6 }, 400],
+    [periodRow(), { startDate: '2027-02-01', durationMonths: 0 }, 400],
+  ];
+  for (const [row, body, status] of cases) {
+    const db = periodDb(row);
+    await assert.rejects(actions.setProjectPeriod(db, { proposalId: 'p-1', actorId: 'rpdu-1', body }), { status });
+    assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0, 'nothing written');
+    assert.equal(callsOf(db, 'detailed_proposal_status_history', 'insert').length, 0, 'no history');
+  }
+});
+
+test('setProjectPeriod answers 409 when the compare-and-set matches no row, with no history', async () => {
+  const db = periodDb(periodRow(), { data: [], error: null });
+  await assert.rejects(actions.setProjectPeriod(db, { proposalId: 'p-1', actorId: 'rpdu-1', body: { startDate: '2027-01-15', durationMonths: 12 } }), { status: 409, message: 'The proposal changed. Refresh and try again' });
+  assert.equal(callsOf(db, 'detailed_proposal_status_history', 'insert').length, 0);
+});

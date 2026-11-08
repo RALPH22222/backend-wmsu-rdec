@@ -386,3 +386,33 @@ test('blind review carries no summaries', () => {
   assert.equal('summaries' in toBlindReview(r, 'r-a'), false);
   assert.equal(JSON.stringify(toBlindReview(r, 'r-a')).includes('secret'), false);
 });
+
+test('project period: RPDU sees the full period with the setter, the proponent the dates only, the evaluator nothing', () => {
+  const r = { ...row(), status: 'APPROVED', implementation_start: '2027-01-15', duration_months: 12, implementation_end: '2028-01-14',
+    duration_set_by: 'Rp-id', duration_set_at: '2026-11-08T03:00:00Z', duration_setter: { first_name: 'Rhea', middle_name: null, last_name: 'Po', suffix: null },
+    contract: { id: 'psc-1', is_notarized: false } };
+  const rpdu = toRpduProposal(r);
+  assert.deepEqual(rpdu.projectPeriod, { startDate: '2027-01-15', durationMonths: 12, endDate: '2028-01-14', setBy: 'Rhea Po', setAt: '2026-11-08T03:00:00Z' });
+  assert.equal(rpdu.canSetProjectPeriod, true);
+  assert.equal(rpdu.contractNotarized, false);
+  assert.deepEqual(toProponentProposal(r).projectPeriod, { startDate: '2027-01-15', durationMonths: 12, endDate: '2028-01-14' });
+  assert.equal('projectPeriod' in toBlindReview(r, 'r-a'), false);
+  assert.equal(JSON.stringify(toBlindReview(r, 'r-a')).includes('2027-01-15'), false);
+  const locked = toRpduProposal({ ...r, contract: [{ id: 'psc-1', is_notarized: true }] });
+  assert.equal(locked.contractNotarized, true);
+  assert.equal(locked.canSetProjectPeriod, false);
+});
+
+test('project period: none yet is null; a legacy notarized contract without a period can still be set; open review cannot', () => {
+  const legacy = toRpduProposal({ ...row(), status: 'FORWARDED_TO_REO', contract: { id: 'psc-1', is_notarized: true } });
+  assert.equal(legacy.projectPeriod, null);
+  assert.equal(legacy.contractNotarized, true);
+  assert.equal(legacy.canSetProjectPeriod, true);
+  const open = toRpduProposal(row()); // UNDER_REVIEW, no contract key at all
+  assert.equal(open.projectPeriod, null);
+  assert.equal(open.contractNotarized, false);
+  assert.equal(open.canSetProjectPeriod, false);
+  assert.equal(toProponentProposal(row()).projectPeriod, null);
+  const external = toRpduProposal({ ...row(), status: 'APPROVED', concept_proposal_id: null, external_funding_request_id: 'x' });
+  assert.equal(external.canSetProjectPeriod, false);
+});

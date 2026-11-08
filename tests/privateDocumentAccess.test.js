@@ -28,6 +28,7 @@ mockModule('../src/services/pscDocx', {
       concept: { id, proponent_id: 'owner' }, proposalTitle: 'Private research',
       proponent: { first_name: 'Private', last_name: 'Researcher' },
       signatories: { secondParty: 'Private Researcher' }, contractData: { contractNumber: 'Private-PSC' },
+      hasProjectPeriod: true,
     } : null;
   },
   async buildPscDocx(input) {
