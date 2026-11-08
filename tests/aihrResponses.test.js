@@ -80,13 +80,24 @@ test('new invitation rounds require expiry, qualification, version matching and 
 test('responses use authenticated ownership and version parameters; old history hides dispatch identities', async () => {
   let parameters;
   const db = { rpc: async (_, p) => { parameters = p; return { data: null }; } };
-  for (const response of ['CONFIRMED', 'DECLINED']) {
-    await replyToInvitation(db, { conceptId: 'concept', userId: 'authenticated', body: { response, expectedVersion: 'version', userId: 'forged' } });
-    assert.equal(parameters.p_user_id, 'authenticated'); assert.equal(parameters.p_response, response);
-  }
+  const result = await replyToInvitation(db, { conceptId: 'concept', userId: 'authenticated', body: { response: 'CONFIRMED', expectedVersion: 'version', userId: 'forged' } });
+  assert.deepEqual(result, { response: 'CONFIRMED' });
+  assert.equal(parameters.p_user_id, 'authenticated'); assert.equal(parameters.p_response, 'CONFIRMED');
   await assert.rejects(replyToInvitation(db, { body: { response: 'APPROVED' } }), { status: 400 });
   await assert.rejects(replyToInvitation(db, { body: { response: 'CONFIRMED' } }), { status: 409 });
   assert.deepEqual(safeHistory({ history: [{ round_number: 1, event_date: '2026-11-08', recipients: [{ email: 'private@example.org' }], updated_by: 'staff' }] }), [{ round: 1, eventDate: '2026-11-08', eventTime: undefined, venue: undefined, confirmedAt: null, declinedAt: null }]);
+});
+
+test('decline and invalid attendance replies are rejected before any database call', async () => {
+  let calls = 0;
+  const db = { rpc: async () => { calls++; return { data: null }; } };
+  for (const response of ['DECLINED', 'APPROVED', 'PROXY_PENDING', '', null, undefined]) {
+    await assert.rejects(replyToInvitation(db, { conceptId: 'concept', userId: 'owner', body: { response, expectedVersion: 'version' } }), { status: 400 });
+  }
+  assert.equal(calls, 0);
+  const legacy = invitationResponse({ ...sent(), declined_at: '2026-11-08T06:00:00Z' }, new Date('2026-11-08T07:00:00Z'));
+  assert.equal(legacy.status, 'DECLINED');
+  assert.equal(legacy.canReply, false);
 });
 
 test('proxy replies reject expired windows and confirmations before uploads or inserts', async (t) => {

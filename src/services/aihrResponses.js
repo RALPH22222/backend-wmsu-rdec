@@ -20,7 +20,7 @@ const safeHistory = (invitation) => (invitation?.history || []).map((item) => ({
 }));
 
 async function replyToInvitation(db, { conceptId, userId, body }) {
-  if (!['CONFIRMED', 'DECLINED'].includes(body?.response)) throw Object.assign(new Error('Choose confirm attendance or decline.'), { status: 400 });
+  if (body?.response !== 'CONFIRMED') throw Object.assign(new Error('Accept the invitation or use the proxy request form if you cannot attend.'), { status: 400 });
   if (!body?.expectedVersion) throw Object.assign(new Error('Refresh the invitation before replying.'), { status: 409 });
   const result = await db.rpc('rpdu_reply_aihr_invitation', { p_concept_id: conceptId, p_user_id: userId, p_version: body.expectedVersion, p_response: body.response });
   if (result.error) throw Object.assign(new Error('This invitation changed, its reply window closed, or a proxy is already active. Refresh before replying.'), { status: 409 });

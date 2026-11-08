@@ -38,6 +38,10 @@ test('draft validation rejects duplicates, invalid dates and forged delivery evi
   const email = renderInvitation('<script>Title</script>', result, { name: '<Invitee>' });
   assert.match(email.html, /&lt;script&gt;/); assert.doesNotMatch(email.html, /<script>/);
   assert.match(email.text, /Asia\/Manila/); assert.match(email.text, /outside the system/);
+  for (const content of [email.text, email.html]) {
+    assert.match(content, /accept the invitation to confirm attendance or request a proxy/);
+    assert.doesNotMatch(content, /declin/i);
+  }
 });
 
 function fixture(t, initial = true) {
