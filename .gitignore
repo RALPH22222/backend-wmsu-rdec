@@ -16,3 +16,5 @@
 .env
 
 !/sql/evaluator_nda_gate.sql
+!/sql/budget_allocations_updated_at.sql
+!/sql/navbar_notification_reads.sql

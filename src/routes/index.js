@@ -25,6 +25,7 @@ const inceptionRoutes = require('./rpdu/inceptionRoutes');
 router.use('/health', healthRoutes);
 router.use('/departments', departmentRoutes);
 router.use('/legal', legalRoutes);
+router.use('/notifications', require('./common/notificationRoutes'));
 
 // Proponent Module
 const budgetAllocationRoutes = require('./proponent/budgetAllocationRoutes');
