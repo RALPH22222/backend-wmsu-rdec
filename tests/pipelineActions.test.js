@@ -314,3 +314,346 @@ test('submitReview passes ndaVerified from the seat: an unchecked NDA refuses (4
   await assert.rejects(verified.result, { status: 503, message: /stop here/ });
   assert.ok(verified.db.uploads.length > 0, 'the gate let a verified NDA through');
 });
+
+// ---- Round completion: reconcileRound waits for RPDU's Evaluation Summary ---
+
+const seatWith = (n, recommendation, status = 'PENDING') => ({
+  id: `r-${n}`, evaluator_id: `ev-${n}`, status, assessment_file_url: null, action_sheet_url: null,
+  submissions: recommendation ? [{ round: 1, recommendation, assessment_file_url: `https://x/a-${n}.pdf`, action_sheet_url: `https://x/s-${n}.pdf` }] : [],
+});
+const roundGraph = (status, recommendations) => ({ ...graph, status, reviews: recommendations.map((rec, i) => seatWith(i + 1, rec)) });
+/** detailed_proposals handler: the graph read answers `row`; the compare-and-set update answers one matched row. */
+const proposalsHandler = (row) => (call) => (has(call, 'update') ? { data: [{ id: row.id, status: 'X' }], error: null } : { data: row, error: null });
+const historyHandler = { data: { id: 'h-1' }, error: null };
+const updateArgs = (db, table) => callsOf(db, table, 'update').map((call) => opArgs(call, 'update')[0][0]);
+
+test('reconcileRound: three current-round submissions on UNDER_REVIEW move the proposal to AWAITING_SUMMARY without mirroring seat status', async () => {
+  const row = roundGraph('UNDER_REVIEW', ['APPROVAL', 'MAJOR_MODIFICATIONS', 'DISAPPROVAL']);
+  const db = fakeDb({ detailed_proposals: proposalsHandler(row), detailed_proposal_status_history: historyHandler, technical_reviews: { data: [{ id: 'r' }], error: null } });
+  const result = await actions.reconcileRound(db, 'p-1');
+  assert.equal(result, null);
+  const proposalUpdates = callsOf(db, 'detailed_proposals', 'update');
+  assert.equal(proposalUpdates.length, 1);
+  assert.equal(opArgs(proposalUpdates[0], 'update')[0][0].status, 'AWAITING_SUMMARY');
+  assert.ok(opArgs(proposalUpdates[0], 'eq').some(([col, val]) => col === 'status' && val === 'UNDER_REVIEW'), 'compare-and-set on UNDER_REVIEW');
+  const history = callsOf(db, 'detailed_proposal_status_history', 'insert');
+  assert.equal(history.length, 1);
+  const entry = opArgs(history[0], 'insert')[0][0];
+  assert.equal(entry.note, 'Round 1 evaluations complete');
+  assert.equal(entry.status, 'AWAITING_SUMMARY');
+  assert.equal(entry.changed_by, null);
+  const seatUpdates = updateArgs(db, 'technical_reviews');
+  assert.equal(seatUpdates.length, 3, 'file links are still synced');
+  for (const update of seatUpdates) {
+    assert.ok(!('status' in update) || update.status === 'PENDING', `no non-PENDING seat status written: ${JSON.stringify(update)}`);
+    assert.match(update.assessment_file_url, /^https:\/\/x\/a-\d\.pdf$/);
+    assert.match(update.action_sheet_url, /^https:\/\/x\/s-\d\.pdf$/);
+  }
+});
+
+test('reconcileRound: AWAITING_SUMMARY is left alone (no proposal update), seats without a submission reset to PENDING', async () => {
+  const row = roundGraph('AWAITING_SUMMARY', ['APPROVAL', 'APPROVAL', 'APPROVAL']);
+  const db = fakeDb({ detailed_proposals: proposalsHandler(row), detailed_proposal_status_history: historyHandler, technical_reviews: { data: [{ id: 'r' }], error: null } });
+  assert.equal(await actions.reconcileRound(db, 'p-1'), null);
+  assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0);
+  assert.ok(updateArgs(db, 'technical_reviews').every((u) => !('status' in u)));
+
+  const partial = { ...roundGraph('UNDER_REVIEW', ['APPROVAL', null, null]) };
+  partial.reviews[1].status = 'APPROVED';
+  const db2 = fakeDb({ detailed_proposals: proposalsHandler(partial), technical_reviews: { data: [{ id: 'r' }], error: null } });
+  assert.equal(await actions.reconcileRound(db2, 'p-1'), null);
+  assert.equal(callsOf(db2, 'detailed_proposals', 'update').length, 0, 'an incomplete round does not move');
+  const updates = updateArgs(db2, 'technical_reviews');
+  assert.deepEqual(updates.filter((u) => 'status' in u).map((u) => u.status), ['PENDING'], 'only the stale seat is reset');
+});
+
+test('reconcileRound: PENDING_ASSIGNMENT (partial panel) never mirrors recommendations onto seats', async () => {
+  const row = roundGraph('PENDING_ASSIGNMENT', ['APPROVAL', 'DISAPPROVAL']);
+  row.reviews[1].status = 'REJECTED';
+  const db = fakeDb({ detailed_proposals: proposalsHandler(row), technical_reviews: { data: [{ id: 'r' }], error: null } });
+  assert.equal(await actions.reconcileRound(db, 'p-1'), null);
+  assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0);
+  const updates = updateArgs(db, 'technical_reviews');
+  assert.equal(updates.length, 2, 'file links are synced');
+  assert.deepEqual(updates.filter((u) => 'status' in u).map((u) => u.status), ['PENDING'], 'the stale seat is reset, nothing is mirrored');
+});
+
+test('reconcileRound: two seats on UNDER_REVIEW, both submitted, does not move the proposal', async () => {
+  const row = roundGraph('UNDER_REVIEW', ['APPROVAL', 'APPROVAL']);
+  const db = fakeDb({ detailed_proposals: proposalsHandler(row), technical_reviews: { data: [{ id: 'r' }], error: null } });
+  assert.equal(await actions.reconcileRound(db, 'p-1'), null);
+  assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0);
+});
+
+test('syncSeatStatuses mirrors each current-round recommendation onto its seat', async () => {
+  const row = roundGraph('REVISION_REQUESTED', ['APPROVAL', 'MAJOR_MODIFICATIONS', 'DISAPPROVAL']);
+  const db = fakeDb({ technical_reviews: { data: [{ id: 'r' }], error: null } });
+  await actions.syncSeatStatuses(db, row);
+  assert.deepEqual(updateArgs(db, 'technical_reviews').map((u) => u.status), ['APPROVED', 'REVISION_REQUESTED', 'REJECTED']);
+  const ids = callsOf(db, 'technical_reviews', 'update').map((call) => opArgs(call, 'eq').find(([col]) => col === 'id')[1]);
+  assert.deepEqual(ids, ['r-1', 'r-2', 'r-3']);
+});
+
+test('syncSeatStatuses writes nothing when seats already match, and resets a seat without a submission to PENDING', async () => {
+  const row = roundGraph('APPROVED', ['APPROVAL', null]);
+  Object.assign(row.reviews[0], { status: 'APPROVED', assessment_file_url: 'https://x/a-1.pdf', action_sheet_url: 'https://x/s-1.pdf' });
+  row.reviews[1].status = 'REJECTED';
+  const db = fakeDb({ technical_reviews: { data: [{ id: 'r' }], error: null } });
+  await actions.syncSeatStatuses(db, row);
+  assert.deepEqual(updateArgs(db, 'technical_reviews').map((u) => u.status), ['PENDING']);
+});
+
+test('submitReview returns roundOutcome null after a successful submission', async () => {
+  const checklist = Object.fromEntries(rules.ASSESSMENT_POINTS.map((point) => [point.id, { present: 'NA', pageRef: '', comment: '' }]));
+  const body = { recommendation: 'APPROVAL', checklist: JSON.stringify(checklist), remarks: 'A sufficiently long justification.' };
+  const files = { assessment_file: [ndaFile], action_sheet_file: [ndaFile] };
+  const seat = ndaSeat({ nda_file_url: 'https://x/a.pdf', nda_uploaded_at: '2026-11-02T00:00:00Z', nda_check_outcome: 'VERIFIED' });
+  const db = withStorage(fakeDb({
+    detailed_proposals: { data: ndaGraph({ ...seat, status: 'PENDING' }), error: null },
+    technical_reviews: ndaReviews(seat),
+    technical_review_submissions: { data: null, error: null },
+  }));
+  const result = await actions.submitReview(db, { reviewId: REVIEW_ID, userId: 'ev-1', body, files });
+  assert.ok('roundOutcome' in result);
+  assert.equal(result.roundOutcome, null);
+  assert.ok(result.review);
+  assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0);
+});
+
+test('reconcileRound: an open-round seat with a submission and a stale non-PENDING status is reset to PENDING', async () => {
+  const row = roundGraph('UNDER_REVIEW', ['APPROVAL', 'APPROVAL']);
+  Object.assign(row.reviews[0], { status: 'APPROVED', assessment_file_url: 'https://x/a-1.pdf', action_sheet_url: 'https://x/s-1.pdf' });
+  const db = fakeDb({ detailed_proposals: proposalsHandler(row), technical_reviews: { data: [{ id: 'r' }], error: null } });
+  assert.equal(await actions.reconcileRound(db, 'p-1'), null);
+  const first = callsOf(db, 'technical_reviews', 'update').find((call) => opArgs(call, 'eq').some(([col, val]) => col === 'id' && val === 'r-1'));
+  assert.ok(first, 'the stale seat is written');
+  assert.equal(opArgs(first, 'update')[0][0].status, 'PENDING');
+  assert.ok(updateArgs(db, 'technical_reviews').every((u) => !('status' in u) || u.status === 'PENDING'), 'PENDING is the only status written');
+});
+
+// ---- Evaluation Summary: save and publish -----------------------------------
+
+const summaryBody = { points: { sampling_design: 'Justify the sampling frame.' }, remarks: 'Tighten the sampling section.', coverNote: 'Please address the sampling plan.' };
+const summaryGraph = (recommendations, summaries = []) => ({ ...roundGraph('AWAITING_SUMMARY', recommendations), concept: { title: 'Smart Flood Monitoring' }, summaries });
+/** round_summaries handler: a draft insert answers `s-new`; the publish compare-and-set answers `published` (one row by default). */
+const summariesHandler = ({ published = { data: [{ id: 's-1' }], error: null } } = {}) => (call) => {
+  if (has(call, 'insert')) return { data: { id: 's-new' }, error: null };
+  if (has(call, 'update')) return published;
+  if (has(call, 'upsert')) return { data: [{ id: 's-1' }], error: null };
+  return { data: null, error: null };
+};
+const publishDb = (row, handlers = {}) => withStorage(fakeDb({
+  detailed_proposals: proposalsHandler(row),
+  detailed_proposal_status_history: historyHandler,
+  technical_reviews: { data: [{ id: 'r' }], error: null },
+  round_summaries: summariesHandler(),
+  proposal_action_sheets: { data: [{ id: 'as-1' }], error: null },
+  users: { data: { first_name: 'Rhea', last_name: 'Po' }, error: null },
+  ...handlers,
+}));
+const draft = { id: 's-1', round: 1, outcome: null, points: {}, remarks: '', cover_note: '', file_url: null, published_at: null };
+
+test('publishSummary: CAS-publishes the summary, mirrors the seats, applies the outcome and generates the Action Sheet when revision is requested', async (t) => {
+  withSupabaseUrl(t);
+  const db = publishDb(summaryGraph(['APPROVAL', 'MAJOR_MODIFICATIONS', 'DISAPPROVAL'], [draft]));
+  const result = await actions.publishSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody });
+  assert.equal(result.warning, null);
+  assert.equal(result.proposal.id, 'p-1');
+  const order = db.calls.filter((c) => has(c, 'update') || has(c, 'insert') || has(c, 'upsert')).map((c) => c.table);
+  assert.deepEqual(order.slice(0, 6), ['round_summaries', 'technical_reviews', 'technical_reviews', 'technical_reviews', 'detailed_proposals', 'detailed_proposal_status_history']);
+  const [cas] = callsOf(db, 'round_summaries', 'update');
+  const patch = opArgs(cas, 'update')[0][0];
+  assert.equal(patch.outcome, 'REVISION_REQUESTED');
+  assert.equal(patch.cover_note, 'Please address the sampling plan.');
+  assert.equal(patch.published_by, 'head-1');
+  assert.match(patch.file_url, /^https:\/\/x\/storage\/v1\/object\/sign\/proposals\/p-1\/evaluation-summary-round-1-/);
+  assert.deepEqual(opArgs(cas, 'eq'), [['id', 's-1']]);
+  assert.deepEqual(opArgs(cas, 'is'), [['published_at', null]]);
+  assert.equal(callsOf(db, 'round_summaries', 'insert').length, 0, 'the existing draft is reused');
+  assert.deepEqual(updateArgs(db, 'technical_reviews').map((u) => u.status), ['APPROVED', 'REVISION_REQUESTED', 'REJECTED']);
+  const [proposalUpdate] = callsOf(db, 'detailed_proposals', 'update');
+  assert.equal(opArgs(proposalUpdate, 'update')[0][0].status, 'REVISION_REQUESTED');
+  assert.ok(opArgs(proposalUpdate, 'eq').some(([col, val]) => col === 'status' && val === 'AWAITING_SUMMARY'));
+  const entry = opArgs(callsOf(db, 'detailed_proposal_status_history', 'insert')[0], 'insert')[0][0];
+  assert.equal(entry.note, 'Round 1 evaluation summary published');
+  assert.equal(entry.changed_by, 'head-1');
+  assert.equal(callsOf(db, 'proposal_action_sheets', 'upsert').length, 1);
+  assert.equal(db.uploads.length, 2, 'the summary report and the action sheet');
+});
+
+test('publishSummary: without a draft row it inserts one first, then publishes it; APPROVED generates no Action Sheet', async (t) => {
+  withSupabaseUrl(t);
+  const db = publishDb(summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL']));
+  const result = await actions.publishSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody });
+  assert.equal(result.warning, null);
+  assert.equal(callsOf(db, 'round_summaries', 'insert').length, 1);
+  const [cas] = callsOf(db, 'round_summaries', 'update');
+  assert.deepEqual(opArgs(cas, 'eq'), [['id', 's-new']]);
+  assert.equal(opArgs(cas, 'update')[0][0].outcome, 'APPROVED');
+  assert.equal(opArgs(callsOf(db, 'detailed_proposals', 'update')[0], 'update')[0][0].status, 'APPROVED');
+  assert.equal(callsOf(db, 'proposal_action_sheets', 'upsert').length, 0);
+});
+
+test('publishSummary: a compare-and-set that matches nothing removes the stored report and answers 409 without a status write', async (t) => {
+  withSupabaseUrl(t);
+  const db = publishDb(summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL'], [draft]), { round_summaries: summariesHandler({ published: { data: [], error: null } }) });
+  await assert.rejects(actions.publishSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody }), { status: 409, message: 'This summary was already published' });
+  assert.equal(db.removed.length, 1);
+  assert.equal(db.removed[0], db.uploads[0].path);
+  assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0);
+  assert.equal(callsOf(db, 'technical_reviews', 'update').length, 0);
+});
+
+test('publishSummary: a lost status compare-and-set answers 409 asking to press Publish again', async (t) => {
+  withSupabaseUrl(t);
+  const row = summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL'], [draft]);
+  const db = publishDb(row, { detailed_proposals: (call) => (has(call, 'update') ? { data: [], error: null } : { data: row, error: null }) });
+  await assert.rejects(actions.publishSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody }), { status: 409, message: 'The summary is published but the proposal status did not update. Press Publish again to finish.' });
+});
+
+test('publishSummary: a stale round whose summary is published does not apply its outcome to the current round (409)', async (t) => {
+  withSupabaseUrl(t);
+  const round1 = { ...draft, outcome: 'REVISION_REQUESTED', published_at: '2026-11-01T00:00:00Z' };
+  const row = { ...summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL'], [round1]), current_round: 2 };
+  const db = publishDb(row);
+  await assert.rejects(actions.publishSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody }), { status: 409 });
+  assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0);
+  assert.equal(callsOf(db, 'technical_reviews', 'update').length, 0);
+});
+
+test('publishSummary retry: REVISION_REQUESTED builds the missing Action Sheet from the stored summary; an existing sheet is left alone', async (t) => {
+  withSupabaseUrl(t);
+  const published = { ...draft, outcome: 'REVISION_REQUESTED', published_at: '2026-11-08T00:00:00Z', points: { sampling_design: 'Stored comment.' }, remarks: 'Stored remarks.' };
+  const missing = publishDb(summaryGraph(['APPROVAL', 'MINOR_MODIFICATIONS', 'APPROVAL'], [published]));
+  const result = await actions.publishSummary(missing, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: {} });
+  assert.equal(result.warning, null);
+  const upserts = callsOf(missing, 'proposal_action_sheets', 'upsert');
+  assert.equal(upserts.length, 1);
+  const values = opArgs(upserts[0], 'upsert')[0][0];
+  assert.deepEqual(values.points, { sampling_design: 'Stored comment.' });
+  assert.equal(values.other_comments, 'Stored remarks.');
+  assert.equal(opArgs(callsOf(missing, 'detailed_proposals', 'update')[0], 'update')[0][0].status, 'REVISION_REQUESTED');
+
+  const withSheet = { ...summaryGraph(['APPROVAL', 'MINOR_MODIFICATIONS', 'APPROVAL'], [published]), action_sheets: [{ id: 'as-1', round: 1 }] };
+  const present = publishDb(withSheet);
+  await actions.publishSummary(present, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: {} });
+  assert.equal(callsOf(present, 'proposal_action_sheets', 'upsert').length, 0);
+  assert.equal(present.uploads.length, 0);
+});
+
+test('publishSummary: a half-published round (summary published, status still AWAITING_SUMMARY) only finishes the transition', async (t) => {
+  withSupabaseUrl(t);
+  const published = { ...draft, outcome: 'APPROVED', published_at: '2026-11-08T00:00:00Z', file_url: 'https://x/storage/v1/object/sign/proposals/p-1/s.docx' };
+  const db = publishDb(summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL'], [published]));
+  const result = await actions.publishSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: {} });
+  assert.equal(result.warning, null);
+  assert.equal(callsOf(db, 'round_summaries', 'update').length, 0);
+  assert.equal(db.uploads.length, 0);
+  assert.deepEqual(updateArgs(db, 'technical_reviews').map((u) => u.status), ['APPROVED', 'APPROVED', 'APPROVED']);
+  assert.equal(opArgs(callsOf(db, 'detailed_proposals', 'update')[0], 'update')[0][0].status, 'APPROVED');
+});
+
+test('publishSummary: refuses a missing cover note (400) and a proposal not awaiting its summary (409) before storing anything', async (t) => {
+  withSupabaseUrl(t);
+  const db = publishDb(summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL'], [draft]));
+  await assert.rejects(actions.publishSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: { ...summaryBody, coverNote: '  ' } }), { status: 400 });
+  const closed = publishDb({ ...summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL']), status: 'APPROVED' });
+  await assert.rejects(actions.publishSummary(closed, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody }), { status: 409 });
+  assert.equal(db.uploads.length + closed.uploads.length, 0);
+});
+
+test('publishSummary: an Action Sheet failure becomes a warning, not an error', async (t) => {
+  withSupabaseUrl(t);
+  const db = publishDb(summaryGraph(['APPROVAL', 'MINOR_MODIFICATIONS', 'APPROVAL'], [draft]), { proposal_action_sheets: { data: null, error: { message: 'sheet down' } } });
+  const result = await actions.publishSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody });
+  assert.match(result.warning, /^Summary published, but the Action Sheet could not be generated: .*sheet down.*\. Rebuild it from the Proposal Action Sheet card\.$/);
+  assert.equal(opArgs(callsOf(db, 'detailed_proposals', 'update')[0], 'update')[0][0].status, 'REVISION_REQUESTED');
+});
+
+test('saveSummary inserts a missing draft, then writes it with a compare-and-set on an unpublished row; an empty cover note is fine', async () => {
+  const db = publishDb(summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL']));
+  const result = await actions.saveSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: { ...summaryBody, coverNote: '' } });
+  assert.equal(result.id, 'p-1');
+  assert.equal(callsOf(db, 'round_summaries', 'upsert').length, 0, 'no unconditional upsert');
+  const [insert] = callsOf(db, 'round_summaries', 'insert');
+  const inserted = opArgs(insert, 'insert')[0][0];
+  assert.equal(inserted.detailed_proposal_id, 'p-1');
+  assert.equal(inserted.round, 1);
+  const [cas] = callsOf(db, 'round_summaries', 'update');
+  const values = opArgs(cas, 'update')[0][0];
+  assert.deepEqual(values.points, summaryBody.points);
+  assert.equal(values.remarks, 'Tighten the sampling section.');
+  assert.equal(values.cover_note, '');
+  assert.equal(values.prepared_by, 'head-1');
+  assert.ok(Number.isFinite(Date.parse(values.updated_at)));
+  assert.ok(!('published_at' in values) && !('outcome' in values));
+  assert.deepEqual(opArgs(cas, 'eq'), [['id', 's-new']]);
+  assert.deepEqual(opArgs(cas, 'is'), [['published_at', null]]);
+  assert.equal(callsOf(db, 'detailed_proposals', 'update').length, 0);
+});
+
+test('saveSummary updates an existing draft in place (no insert)', async () => {
+  const db = publishDb(summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL'], [draft]));
+  await actions.saveSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody });
+  assert.equal(callsOf(db, 'round_summaries', 'insert').length, 0);
+  const [cas] = callsOf(db, 'round_summaries', 'update');
+  assert.deepEqual(opArgs(cas, 'eq'), [['id', 's-1']]);
+  assert.deepEqual(opArgs(cas, 'is'), [['published_at', null]]);
+  assert.equal(opArgs(cas, 'update')[0][0].cover_note, 'Please address the sampling plan.');
+});
+
+test('saveSummary: a publish that lands between the gate read and the write answers 409 and overwrites nothing', async () => {
+  // The graph read still shows the draft unpublished; the conditional update matches no row because the publish won.
+  const db = publishDb(summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL'], [draft]), { round_summaries: summariesHandler({ published: { data: [], error: null } }) });
+  await assert.rejects(actions.saveSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody }), { status: 409, message: 'This summary was already published' });
+  const writes = db.calls.filter((c) => c.table === 'round_summaries' && (has(c, 'upsert') || has(c, 'insert') || has(c, 'update')));
+  assert.equal(writes.length, 1, 'only the conditional update was attempted');
+  assert.deepEqual(opArgs(writes[0], 'is'), [['published_at', null]]);
+});
+
+test('saveSummary: a concurrent insert (23505) falls through to the same conditional update', async () => {
+  const db = publishDb(summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL']), {
+    round_summaries: (call) => {
+      if (has(call, 'insert')) return { data: null, error: { code: '23505', message: 'duplicate key' } };
+      if (has(call, 'update')) return { data: [], error: null };
+      return { data: { id: 's-raced' }, error: null };
+    },
+  });
+  await assert.rejects(actions.saveSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody }), { status: 409, message: 'This summary was already published' });
+  const [cas] = callsOf(db, 'round_summaries', 'update');
+  assert.deepEqual(opArgs(cas, 'eq'), [['id', 's-raced']]);
+  assert.deepEqual(opArgs(cas, 'is'), [['published_at', null]]);
+});
+
+test('saveSummary refuses a published summary (409) and a stale round (409)', async () => {
+  const db = publishDb(summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL'], [{ ...draft, published_at: '2026-11-08T00:00:00Z' }]));
+  await assert.rejects(actions.saveSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody }), { status: 409, message: 'This summary was already published' });
+  await assert.rejects(actions.saveSummary(publishDb(summaryGraph(['APPROVAL'])), { proposalId: 'p-1', round: 2, actorId: 'head-1', body: summaryBody }), { status: 409 });
+  assert.equal(db.calls.filter((c) => c.table === 'round_summaries' && (has(c, 'upsert') || has(c, 'insert') || has(c, 'update'))).length, 0);
+});
+
+test('publishSummary: when another request already applied the same outcome, the status step succeeds instead of answering 409', async (t) => {
+  withSupabaseUrl(t);
+  const row = summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL'], [draft]);
+  // Lost status compare-and-set: re-reads after the attempted update show the outcome already applied.
+  let statusAttempted = false;
+  const lost = publishDb(row, { detailed_proposals: (call) => {
+    if (has(call, 'update')) { statusAttempted = true; return { data: [], error: null }; }
+    return { data: statusAttempted ? { ...row, status: 'APPROVED' } : row, error: null };
+  } });
+  const result = await actions.publishSummary(lost, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody });
+  assert.equal(result.warning, null);
+  assert.equal(callsOf(lost, 'detailed_proposals', 'update').length, 1);
+
+  // The fresh read after the summary compare-and-set already shows the outcome: no status write at all.
+  let summaryPublished = false;
+  const done = publishDb(row, {
+    detailed_proposals: () => ({ data: summaryPublished ? { ...row, status: 'APPROVED' } : row, error: null }),
+    round_summaries: (call) => {
+      if (has(call, 'update')) { summaryPublished = true; return { data: [{ id: 's-1' }], error: null }; }
+      return { data: null, error: null };
+    },
+  });
+  await actions.publishSummary(done, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: summaryBody });
+  assert.equal(callsOf(done, 'detailed_proposals', 'update').length, 0);
+});

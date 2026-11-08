@@ -11,6 +11,7 @@
 !/sql/aihr_outsource_routing.sql
 !/sql/concept_proposal_multiple_agendas.sql
 !/sql/aihr_call_readiness_responses.sql
+!/sql/evaluation_summary.sql
 .env
 
 !/sql/evaluator_nda_gate.sql

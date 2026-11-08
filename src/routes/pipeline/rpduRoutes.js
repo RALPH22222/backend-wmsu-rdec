@@ -17,6 +17,8 @@ const proposalData = async (req, proposal) => ({
   ...await refreshDocumentUrls(req.db, proposal),
   canCheckRevision: req.role === 'ADMIN' || req.isRpduHead === true,
   canManageReviewers: req.role === 'ADMIN' || req.isRpduHead === true,
+  // Role flag wins over the formatter's state-only canPublishSummary.
+  canPublishSummary: req.role === 'ADMIN' || req.isRpduHead === true,
 });
 
 const externalFundingStaffOnly = [requireAuthWithoutCallWindow, requireRole('RPDU', 'ADMIN')];
@@ -165,6 +167,28 @@ router.put('/proposals/:id/action-sheets/:round', async (req, res, next) => {
     if (!round) return badId(res, 'round');
     const proposal = await actions.buildActionSheet(req.db, { proposalId: req.params.id, round, actorId: req.user.id, body: { points: req.body?.points, otherComments: req.body?.otherComments } });
     res.json({ success: true, data: await proposalData(req, proposal) });
+  } catch (error) { next(error); }
+});
+
+const summaryBody = (req) => ({ points: req.body?.points, remarks: req.body?.remarks, coverNote: req.body?.coverNote });
+
+router.put('/proposals/:id/summaries/:round', requireRpduHead, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    const round = parseRound(req.params.round);
+    if (!round) return badId(res, 'round');
+    const proposal = await actions.saveSummary(req.db, { proposalId: req.params.id, round, actorId: req.user.id, body: summaryBody(req) });
+    res.json({ success: true, data: await proposalData(req, proposal) });
+  } catch (error) { next(error); }
+});
+
+router.post('/proposals/:id/summaries/:round/publish', requireRpduHead, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    const round = parseRound(req.params.round);
+    if (!round) return badId(res, 'round');
+    const { proposal, warning } = await actions.publishSummary(req.db, { proposalId: req.params.id, round, actorId: req.user.id, body: summaryBody(req) });
+    res.json({ success: true, data: await proposalData(req, proposal), warning });
   } catch (error) { next(error); }
 });
 

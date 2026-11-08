@@ -149,29 +149,61 @@ const unassignEvaluator = async (db, { reviewId, actorId }) => {
 
 // ---- Evaluator ------------------------------------------------------------
 
-/** Idempotent: re-syncs each review row from its current-round submission and resolves the round when every seat has submitted. Safe to call any time. */
-const reconcileRound = async (db, proposalId, actorId = null) => {
-  const fresh = await mustLoad(db, proposalId);
-  const round = fresh.current_round;
-  const reviews = fresh.reviews || [];
-  for (const review of reviews) {
-    const submission = (review.submissions || []).find((s) => s.round === round);
+const currentSubmission = (review, round) => (review.submissions || []).find((s) => s.round === round);
+const updateSeat = (db, reviewId, fields) =>
+  write(db.from('technical_reviews').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', reviewId).select('id'), 'the review');
+
+/** Mirrors each seat's current-round recommendation onto its status (and file links); seats without a submission → PENDING.
+ *  Used once a round's outcome is published, and by reconcileRound for any status outside UNDER_REVIEW / AWAITING_SUMMARY. */
+const syncSeatStatuses = async (db, row) => {
+  for (const review of row.reviews || []) {
+    const submission = currentSubmission(review, row.current_round);
     if (!submission) {
-      if (review.status !== 'PENDING') {
-        await write(db.from('technical_reviews').update({ status: 'PENDING', updated_at: new Date().toISOString() }).eq('id', review.id).select('id'), 'the review');
-      }
+      if (review.status !== 'PENDING') await updateSeat(db, review.id, { status: 'PENDING' });
       continue;
     }
     const expectedStatus = rules.REVIEW_STATUS_FOR_RECOMMENDATION[submission.recommendation];
     if (review.status !== expectedStatus || review.assessment_file_url !== submission.assessment_file_url || review.action_sheet_url !== submission.action_sheet_url) {
-      await write(db.from('technical_reviews').update({ status: expectedStatus, assessment_file_url: submission.assessment_file_url, action_sheet_url: submission.action_sheet_url, updated_at: new Date().toISOString() }).eq('id', review.id).select('id'), 'the review');
+      await updateSeat(db, review.id, { status: expectedStatus, assessment_file_url: submission.assessment_file_url, action_sheet_url: submission.action_sheet_url });
     }
   }
-  if (fresh.status !== rules.STATUS.UNDER_REVIEW || reviews.length !== rules.MAX_EVALUATORS_PER_PROPOSAL) return null;
-  const recommendations = reviews.map((r) => (r.submissions || []).find((s) => s.round === round)?.recommendation).filter(Boolean);
-  const outcome = rules.resolveRoundOutcome(recommendations);
-  if (outcome) await setStatus(db, fresh, outcome, { note: `Round ${round} outcome`, by: actorId });
-  return outcome;
+};
+
+/** Idempotent; safe to call any time. While the round is open or awaiting RPDU's Evaluation Summary (PENDING_ASSIGNMENT / UNDER_REVIEW / AWAITING_SUMMARY) it syncs
+ *  only the file links of seats with a current-round submission and resets the others to PENDING, so no recommendation leaks into a seat status
+ *  before the outcome is published. Once all three seats have submitted on UNDER_REVIEW it moves the proposal to AWAITING_SUMMARY; RPDU decides
+ *  the outcome from there. Any other status keeps the legacy mirror (syncSeatStatuses). Always returns null. */
+const reconcileRound = async (db, proposalId) => {
+  const fresh = await mustLoad(db, proposalId);
+  const round = fresh.current_round;
+  const reviews = fresh.reviews || [];
+  // PENDING_ASSIGNMENT counts as open: a heal on a partial panel must never mirror recommendations onto seats.
+  const roundOpen = [rules.STATUS.PENDING_ASSIGNMENT, rules.STATUS.UNDER_REVIEW, rules.STATUS.AWAITING_SUMMARY].includes(fresh.status);
+  if (!roundOpen) {
+    await syncSeatStatuses(db, fresh);
+    return null;
+  }
+  for (const review of reviews) {
+    const submission = currentSubmission(review, round);
+    if (!submission) {
+      if (review.status !== 'PENDING') await updateSeat(db, review.id, { status: 'PENDING' });
+      continue;
+    }
+    // A seat mirrored before AWAITING_SUMMARY existed (or by a PENDING_ASSIGNMENT heal) may still carry a recommendation; PENDING is the
+    // only status this branch ever writes, so nothing reaches the Letter Desk or the tracker before the summary is published.
+    const staleStatus = review.status !== 'PENDING';
+    if (staleStatus || review.assessment_file_url !== submission.assessment_file_url || review.action_sheet_url !== submission.action_sheet_url) {
+      await updateSeat(db, review.id, {
+        ...(staleStatus ? { status: 'PENDING' } : {}),
+        assessment_file_url: submission.assessment_file_url, action_sheet_url: submission.action_sheet_url,
+      });
+    }
+  }
+  const allSubmitted = reviews.length === rules.MAX_EVALUATORS_PER_PROPOSAL && reviews.every((review) => currentSubmission(review, round));
+  if (fresh.status === rules.STATUS.UNDER_REVIEW && allSubmitted) {
+    await setStatus(db, fresh, rules.STATUS.AWAITING_SUMMARY, { note: `Round ${round} evaluations complete` });
+  }
+  return null;
 };
 
 const submitReview = async (db, { reviewId, userId, body, files }) => {
@@ -208,9 +240,10 @@ const submitReview = async (db, { reviewId, userId, body, files }) => {
     if (insertError.code === '23505') throw fail(409, 'You have already submitted an evaluation for this round');
     throw fail(503, `Unable to save the evaluation: ${insertError.message}`);
   }
-  // Sync the review row and resolve the round; idempotent, so a retry after a partial failure heals it.
-  const outcome = await reconcileRound(db, row.id);
-  return { review: queries.toBlindReview(await mustLoad(db, row.id), reviewId), roundOutcome: outcome };
+  // Sync the seat's file links and, once every seat has submitted, hand the round to RPDU's Evaluation Summary; idempotent, so a retry heals it.
+  // roundOutcome stays in the response for the route; RPDU now publishes the outcome, so it is always null here.
+  await reconcileRound(db, row.id);
+  return { review: queries.toBlindReview(await mustLoad(db, row.id), reviewId), roundOutcome: null };
 };
 
 /** Flow 7.1: the evaluator accepts (with the no-conflict declaration) or declines the invitation for their seat.
@@ -477,6 +510,26 @@ const forwardToReo = async (db, { proposalId, actorId }) => {
 
 // ---- Flow 7.3 Proposal Action Sheet and 7.4–7.5 clarifications ------------
 
+/** Renders the FR-007.00 .docx for `round`, stores it and upserts the round's proposal_action_sheets row. No gating: callers check first. */
+const generateActionSheetFiles = async (db, row, round, actorId, { points, otherComments }) => {
+  const docx = require('./actionSheetDocx');
+  const buffer = await docx.render({
+    title: one(row.concept)?.title || 'Untitled proposal',
+    principalInvestigator: queries.fullName(one(row.proponent)),
+    date: docx.manilaDate(),
+    round,
+    points,
+    otherComments,
+  });
+  const fileUrl = await storeProposalFile(db, row.id, `action-sheet-round-${round}`, { buffer, originalname: 'action-sheet.docx', mimetype: docx.DOCX_MIME });
+  const { error: upsertError } = await db.from('proposal_action_sheets').upsert({
+    detailed_proposal_id: row.id, round, points, other_comments: otherComments,
+    file_url: fileUrl, prepared_by: actorId, updated_at: new Date().toISOString(),
+  }, { onConflict: 'detailed_proposal_id,round' }).select('id');
+  if (upsertError) throw fail(503, `Unable to save the action sheet: ${upsertError.message}`);
+  return fileUrl;
+};
+
 /** RPDU builds (or rebuilds) the consolidated FR-007.00 action sheet for the open revision round; the .docx is generated and stored. */
 const buildActionSheet = async (db, { proposalId, round, actorId, body }) => {
   const row = await mustLoad(db, proposalId);
@@ -485,23 +538,133 @@ const buildActionSheet = async (db, { proposalId, round, actorId, body }) => {
   const input = rules.validateActionSheetInput(body || {});
   if (!input.ok) throw fail(400, input.errors.join('. '));
 
-  const docx = require('./actionSheetDocx');
-  const buffer = await docx.render({
-    title: one(row.concept)?.title || 'Untitled proposal',
-    principalInvestigator: queries.fullName(one(row.proponent)),
-    date: docx.manilaDate(),
-    round,
-    points: input.value.points,
-    otherComments: input.value.otherComments,
-  });
-  const fileUrl = await storeProposalFile(db, row.id, `action-sheet-round-${round}`, { buffer, originalname: 'action-sheet.docx', mimetype: docx.DOCX_MIME });
-  const { error: upsertError } = await db.from('proposal_action_sheets').upsert({
-    detailed_proposal_id: row.id, round, points: input.value.points, other_comments: input.value.otherComments,
-    file_url: fileUrl, prepared_by: actorId, updated_at: new Date().toISOString(),
-  }, { onConflict: 'detailed_proposal_id,round' }).select('id');
-  if (upsertError) throw fail(503, `Unable to save the action sheet: ${upsertError.message}`);
+  await generateActionSheetFiles(db, row, round, actorId, { points: input.value.points, otherComments: input.value.otherComments });
   // If a revision upload advanced the round meanwhile, the row for the old round is harmless; return the fresh state either way.
   return queries.toRpduProposal(await mustLoad(db, row.id));
+};
+
+// ---- Evaluation Summary: the RPDU Head compiles and publishes the round's outcome --------
+
+const summaryRowFor = (row, round) => many(row.summaries).find((s) => Number(s.round) === Number(round)) || null;
+const roundRecommendations = (row, round) => queries.recommendationsFor(row, round);
+const summaryFacts = (row, round) => ({ status: row.status, round, currentRound: row.current_round, published: Boolean(summaryRowFor(row, round)?.published_at) });
+
+/** Saves (creates or replaces) the round's draft summary while the proposal awaits it. The write is conditional on the row still being
+ *  unpublished, so a publish that lands between the gate read and this write is never overwritten (409). */
+const saveSummary = async (db, { proposalId, round, actorId, body }) => {
+  const row = await mustLoad(db, proposalId);
+  const gate = rules.canSaveSummary(summaryFacts(row, round));
+  if (!gate.ok) throw fail(409, gate.reason);
+  const input = rules.validateSummaryInput(body || {});
+  if (!input.ok) throw fail(400, input.errors.join('. '));
+  const { points, remarks, coverNote } = input.value;
+  const rowId = await ensureSummaryRow(db, row, round, input.value, actorId);
+  const updated = await write(db.from('round_summaries')
+    .update({ points, remarks, cover_note: coverNote, prepared_by: actorId, updated_at: new Date().toISOString() })
+    .eq('id', rowId).is('published_at', null)
+    .select('id'), 'the evaluation summary');
+  if (!Array.isArray(updated) || updated.length === 0) throw fail(409, 'This summary was already published');
+  return queries.toRpduProposal(await mustLoad(db, row.id));
+};
+
+/** Applies a published summary's outcome: mirrors the seats, then compare-and-sets AWAITING_SUMMARY → outcome. */
+const STATUS_NOT_APPLIED = 'The summary is published but the proposal status did not update. Press Publish again to finish.';
+const applySummaryOutcome = async (db, row, round, outcome, actorId) => {
+  if (row.status === outcome) return; // another request already completed the transition
+  if (row.status !== rules.STATUS.AWAITING_SUMMARY) throw fail(409, STATUS_NOT_APPLIED);
+  await syncSeatStatuses(db, row);
+  const moved = await setStatus(db, row, outcome, { note: `Round ${round} evaluation summary published`, by: actorId });
+  if (moved) return;
+  if ((await mustLoad(db, row.id)).status === outcome) return; // lost the compare-and-set to a request that applied the same outcome
+  throw fail(409, STATUS_NOT_APPLIED);
+};
+
+/** Builds the round's Action Sheet after a REVISION_REQUESTED publish; a failure is returned as a warning, never thrown. */
+const actionSheetAfterPublish = async (db, proposalId, round, actorId, { points, otherComments }) => {
+  try {
+    await generateActionSheetFiles(db, await mustLoad(db, proposalId), round, actorId, { points, otherComments });
+    return null;
+  } catch (error) {
+    return `Summary published, but the Action Sheet could not be generated: ${error.message}. Rebuild it from the Proposal Action Sheet card.`;
+  }
+};
+
+/** Returns the id of the round's summary row, inserting a draft when there is none (a concurrent save may have created it). */
+const ensureSummaryRow = async (db, row, round, value, actorId) => {
+  const existing = summaryRowFor(row, round);
+  if (existing) return existing.id;
+  const { data, error } = await db.from('round_summaries').insert({
+    detailed_proposal_id: row.id, round, points: value.points, remarks: value.remarks, cover_note: value.coverNote,
+    prepared_by: actorId, updated_at: new Date().toISOString(),
+  }).select('id').single();
+  if (!error) return data.id;
+  if (error.code !== '23505') throw fail(503, `Unable to save the evaluation summary: ${error.message}`);
+  const { data: raced, error: readError } = await db.from('round_summaries').select('id').eq('detailed_proposal_id', row.id).eq('round', round).maybeSingle();
+  if (readError || !raced) throw fail(503, `Unable to read the evaluation summary: ${readError?.message || 'not found'}`);
+  return raced.id;
+};
+
+/** Publishes the round's summary: stores the report, marks the row published (compare-and-set), syncs the seats, applies the outcome,
+ *  and builds the Action Sheet when revision is requested (a failure there is returned as `warning`). Retries a half-published round. */
+const publishSummary = async (db, { proposalId, round, actorId, body }) => {
+  const row = await mustLoad(db, proposalId);
+  const existing = summaryRowFor(row, round);
+
+  // A previous publish of the current round stored the summary but lost (or never reached) the status write: finish it, including the
+  // Action Sheet that step would have built. A stale round falls through to the gates, which refuse it.
+  if (existing?.published_at && row.status === rules.STATUS.AWAITING_SUMMARY && Number(round) === Number(row.current_round)) {
+    await applySummaryOutcome(db, row, round, existing.outcome, actorId);
+    const sheetExists = many(row.action_sheets).some((sheet) => Number(sheet.round) === Number(round));
+    const warning = existing.outcome === rules.STATUS.REVISION_REQUESTED && !sheetExists
+      ? await actionSheetAfterPublish(db, row.id, round, actorId, { points: existing.points || {}, otherComments: existing.remarks || '' })
+      : null;
+    return { proposal: queries.toRpduProposal(await mustLoad(db, row.id)), warning };
+  }
+
+  const recommendations = roundRecommendations(row, round);
+  const gate = rules.canPublishSummary({ ...summaryFacts(row, round), recommendations: recommendations.map((r) => r.recommendation).filter(Boolean) });
+  if (!gate.ok) throw fail(409, gate.reason);
+  const input = rules.validateSummaryInput(body || {}, { forPublish: true });
+  if (!input.ok) throw fail(400, input.errors.join('. '));
+  const { points, remarks, coverNote } = input.value;
+  const outcome = rules.resolveRoundOutcome(recommendations.map((r) => r.recommendation).filter(Boolean));
+
+  const { data: publisher } = await db.from('users').select('first_name, middle_name, last_name, suffix').eq('id', actorId).maybeSingle();
+  const docx = require('./roundSummaryDocx');
+  const { manilaDate } = require('./actionSheetDocx');
+  const buffer = await docx.render({
+    code: rules.blindCodeFor(row), title: one(row.concept)?.title || one(row.external)?.title || 'Untitled proposal', round, outcome,
+    recommendations, points, remarks, coverNote, publishedBy: queries.fullName(publisher) || 'the RPDU Head', date: manilaDate(),
+  });
+  const fileUrl = await storeProposalFile(db, row.id, `evaluation-summary-round-${round}`, {
+    buffer, originalname: docx.fileNameFor(rules.blindCodeFor(row), round), mimetype: docx.DOCX_MIME,
+  });
+
+  let published;
+  try {
+    const rowId = await ensureSummaryRow(db, row, round, input.value, actorId);
+    const now = new Date().toISOString();
+    const { data, error } = await db.from('round_summaries')
+      .update({ points, remarks, cover_note: coverNote, outcome, file_url: fileUrl, published_by: actorId, published_at: now, updated_at: now })
+      .eq('id', rowId).is('published_at', null)
+      .select('id');
+    if (error) throw fail(503, `Unable to publish the evaluation summary: ${error.message}`);
+    published = Array.isArray(data) && data.length > 0;
+  } catch (error) {
+    await removeStoredFiles(db, [fileUrl]);
+    throw error;
+  }
+  if (!published) {
+    await removeStoredFiles(db, [fileUrl]);
+    throw fail(409, 'This summary was already published');
+  }
+
+  await applySummaryOutcome(db, await mustLoad(db, row.id), round, outcome, actorId);
+
+  const warning = outcome === rules.STATUS.REVISION_REQUESTED
+    ? await actionSheetAfterPublish(db, row.id, round, actorId, { points, otherComments: remarks })
+    : null;
+  return { proposal: queries.toRpduProposal(await mustLoad(db, row.id)), warning };
 };
 
 /** Proponent (owner) or RPDU/ADMIN posts a message to the round's clarification thread while a revision is requested. */
@@ -519,7 +682,7 @@ const postClarification = async (db, { proposalId, round, userId, role, body }) 
 
 module.exports = {
   updateAfterAihr,
-  fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, reconcileRound, submitReview,
+  fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, syncSeatStatuses, reconcileRound, submitReview,
   submitDetailedProposal, uploadRevision, checkRevision, checkAnonymity, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
-  uploadNda, checkNda,
+  uploadNda, checkNda, generateActionSheetFiles, saveSummary, publishSummary,
 };

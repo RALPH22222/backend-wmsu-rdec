@@ -279,3 +279,36 @@ update public.technical_reviews
 (The file wraps this in `begin; ... commit;` with `if not exists` guards on the type, columns, and constraint.)
 
 **Why.** Evaluators could open the manuscript before accepting; the manager requires a signed NDA, checked by RPDU first. Seats that already accepted are backfilled as waived so nothing in flight breaks. Until the file runs, every `/api/pipeline` read fails because `GRAPH_SELECT` names the new columns (and the FK `technical_reviews_nda_checked_by_fkey`).
+
+## 17. Evaluation summary (2026-11-08; `sql/evaluation_summary.sql`)
+
+Status: applied 2026-11-08 through the Supabase Management API (project `pirqttlfwbdxgudobhzr`) as two requests (enum value, then the table); verified: enum lists AWAITING_SUMMARY, constraints round_summaries_prepared_by_fkey / round_summaries_published_by_fkey / round_summaries_published_complete present, RLS enabled.
+
+```sql
+alter type public.detailed_proposal_status add value if not exists 'AWAITING_SUMMARY';
+
+create table public.round_summaries (
+  id uuid primary key default gen_random_uuid(),
+  detailed_proposal_id uuid not null references public.detailed_proposals(id) on delete cascade,
+  round integer not null check (round >= 1),
+  outcome public.detailed_proposal_status,                                   -- set on publish: REVISION_REQUESTED | APPROVED | REJECTED
+  points jsonb not null default '{}'::jsonb check (jsonb_typeof(points) = 'object'),
+  remarks text not null default '' check (length(remarks) <= 5000),
+  cover_note text not null default '' check (length(cover_note) <= 2000),
+  file_url text,                                                             -- report .docx, set on publish
+  prepared_by uuid not null references public.users(id),
+  updated_at timestamptz not null default now(),
+  published_by uuid references public.users(id),
+  published_at timestamptz,
+  unique (detailed_proposal_id, round),
+  constraint round_summaries_published_complete check (
+    (published_at is null and published_by is null and outcome is null and file_url is null)
+    or (published_at is not null and published_by is not null and outcome is not null and file_url is not null and length(btrim(cover_note)) > 0)
+  )
+);
+alter table public.round_summaries enable row level security;  -- no policies: service role only
+```
+
+(The file uses `create table if not exists`; the enum statement runs alone, outside any transaction.)
+
+**Why.** The manager requires the Head's compiled evaluation summary before results reach the proponent. When the third evaluator submits, the proposal enters `AWAITING_SUMMARY` and the seats stay `PENDING` until the summary is published, so the Letter Desk certificate trigger and the tracker cannot fire early. No backfill: rounds closed before this change keep their raw feedback. The FKs `round_summaries_published_by_fkey` and `round_summaries_prepared_by_fkey` use the Postgres default names because `GRAPH_SELECT` embeds the former.

@@ -30,6 +30,12 @@ const formatTrackingProposal = (proposal) => {
       && reviews.every((review) => ['APPROVED', 'REVISION_REQUESTED'].includes(review.status)
         && review.assessment_file_url?.trim() && review.action_sheet_url?.trim());
     const evaluationPending = evaluations.some((evaluation) => evaluation.status !== 'COMPLETED' && !evaluation.completed_at);
+    if (detail.status === 'AWAITING_SUMMARY') {
+      stage = 'Evaluation';
+      pendingAction = 'Publish the evaluation summary';
+      responsible = 'RPDU Head';
+      destination = 'letters';
+    }
     if (reviewsComplete && !evaluationPending) {
       stage = clearanceProblem(detail, reviews, revisions[0]) ? 'Revision' : 'Technical Clearance';
       pendingAction = stage === 'Revision' ? 'Submit the revised proposal and revision history' : 'Issue the technical clearance';

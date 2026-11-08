@@ -9,7 +9,8 @@ const fullChecklist = (overrides = {}) => Object.fromEntries(rules.ASSESSMENT_PO
 test('transitions follow the state machine', () => {
   assert.equal(rules.canTransition('PENDING_ASSIGNMENT', 'UNDER_REVIEW'), true);
   assert.equal(rules.canTransition('UNDER_REVIEW', 'PENDING_ASSIGNMENT'), true);
-  assert.equal(rules.canTransition('UNDER_REVIEW', 'APPROVED'), true);
+  assert.equal(rules.canTransition('UNDER_REVIEW', 'AWAITING_SUMMARY'), true);
+  assert.equal(rules.canTransition('AWAITING_SUMMARY', 'APPROVED'), true);
   assert.equal(rules.canTransition('REVISION_REQUESTED', 'UNDER_REVIEW'), true);
   assert.equal(rules.canTransition('REVISION_REQUESTED', 'APPROVED'), false);
   assert.equal(rules.canTransition('APPROVED', 'UNDER_REVIEW'), false);
@@ -358,4 +359,41 @@ test('validateNdaCheckInput requires a note on rejection and caps length', () =>
 test('canSubmitReview refuses without a verified NDA', () => {
   assert.equal(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: true, ndaVerified: false }).reason, 'Your NDA must be verified by RPDU before you can evaluate');
   assert.deepEqual(rules.canSubmitReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, accepted: true, ndaVerified: true }), { ok: true });
+});
+
+test('AWAITING_SUMMARY sits between review and the outcome', () => {
+  assert.equal(rules.canTransition('UNDER_REVIEW', 'AWAITING_SUMMARY'), true);
+  assert.equal(rules.canTransition('UNDER_REVIEW', 'APPROVED'), false);
+  assert.equal(rules.canTransition('UNDER_REVIEW', 'REVISION_REQUESTED'), false);
+  for (const next of ['REVISION_REQUESTED', 'APPROVED', 'REJECTED']) assert.equal(rules.canTransition('AWAITING_SUMMARY', next), true, next);
+  assert.equal(rules.canTransition('AWAITING_SUMMARY', 'UNDER_REVIEW'), false);
+  assert.equal(rules.canTransition('AWAITING_SUMMARY', 'PENDING_ASSIGNMENT'), false);
+  assert.equal(rules.isClosed('AWAITING_SUMMARY'), false);
+  assert.equal(rules.isRoundClosed('AWAITING_SUMMARY', 1, 1), false);
+  assert.equal(rules.isTerminal('AWAITING_SUMMARY'), false);
+});
+
+test('canSaveSummary / canPublishSummary gate on status, round, publication and completeness', () => {
+  const facts = { status: 'AWAITING_SUMMARY', round: 2, currentRound: 2, published: false };
+  assert.deepEqual(rules.canSaveSummary(facts), { ok: true });
+  assert.equal(rules.canSaveSummary({ ...facts, status: 'UNDER_REVIEW' }).reason, 'The summary can be compiled only while the round awaits its summary');
+  assert.equal(rules.canSaveSummary({ ...facts, round: 1 }).reason, 'Only the current round can be summarised');
+  assert.equal(rules.canSaveSummary({ ...facts, published: true }).reason, 'This summary was already published');
+  assert.deepEqual(rules.canPublishSummary({ ...facts, recommendations: ['APPROVAL', 'APPROVAL', 'MINOR_MODIFICATIONS'] }), { ok: true });
+  assert.equal(rules.canPublishSummary({ ...facts, recommendations: ['APPROVAL', 'APPROVAL'] }).reason, 'All three evaluations are required before publishing');
+});
+
+test('validateSummaryInput trims, caps and requires the cover note only on publish', () => {
+  const ok = rules.validateSummaryInput({ points: { objectives: ' Clear. ' }, remarks: ' Fine ', coverNote: '' });
+  assert.deepEqual(ok.value, { points: { objectives: 'Clear.' }, remarks: 'Fine', coverNote: '' });
+  assert.deepEqual(rules.validateSummaryInput({ points: {}, remarks: '', coverNote: '' }, { forPublish: true }).errors, ['Write a cover note for the proponent before publishing']);
+  assert.deepEqual(rules.validateSummaryInput({ points: {}, remarks: 'x'.repeat(5001), coverNote: 'x'.repeat(2001) }).errors, ['Overall remarks must be at most 5,000 characters', 'Cover note must be at most 2,000 characters']);
+  assert.equal(rules.validateSummaryInput({ points: { bogus: 'x' } }).ok, false, 'unknown point id rejected like the action sheet');
+});
+
+test('buildSummarySeed reuses the action sheet seed', () => {
+  const evaluations = [{ blindLabel: 'Evaluator A', checklist: { objectives: { present: 'YES', pageRef: 'p. 2', comment: 'Tighten.' } }, remarks: 'Solid.' }];
+  const seed = rules.buildSummarySeed(evaluations);
+  assert.equal(seed.points.objectives, rules.buildActionSheetSeed(evaluations).points.objectives);
+  assert.equal(seed.remarks, rules.buildActionSheetSeed(evaluations).otherComments);
 });

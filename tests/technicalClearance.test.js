@@ -56,3 +56,8 @@ test('a missing detailed proposal manuscript blocks the certificate first', () =
   assert.match(clearanceProblem(detail({ detailed_file_url: null }), panel(), revision()), /detailed proposal is required/);
   assert.match(clearanceProblem(null, panel(), revision()), /detailed proposal is required/);
 });
+
+test('an AWAITING_SUMMARY proposal (seats still PENDING with both files) is not eligible for the certificate', () => {
+  const pending = panel([{ status: 'PENDING' }, { status: 'PENDING' }, { status: 'PENDING' }]);
+  assert.equal(clearanceProblem(detail({ status: 'AWAITING_SUMMARY' }), pending, null), 'All three evaluators must recommend Approval before the certificate can be issued.');
+});

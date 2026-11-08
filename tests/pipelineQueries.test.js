@@ -22,6 +22,7 @@ const row = () => ({
     action_sheet_file_url: 'https://x/sheet1.pdf', checked_by: 'Rp-id', checked_at: '2026-10-10T08:00:00Z', check_note: 'All points answered.',
     checker: { first_name: 'Rhea', middle_name: null, last_name: 'Po', suffix: null } }],
   clearance: [],
+  summaries: [],
   history: [
     { id: 'h-1', status: 'PENDING_ASSIGNMENT', round: 1, note: 'Submitted', changed_by: 'Ana-id', changed_at: '2026-10-08T13:23:33Z', actor: { role: 'PROPONENT', first_name: 'Ana', last_name: 'Cruz' } },
     { id: 'h-2', status: 'UNDER_REVIEW', round: 1, note: 'Panel complete', changed_by: 'Rp-id', changed_at: '2026-10-09T00:00:03Z', actor: { role: 'RPDU', first_name: 'Rhea', last_name: 'Po' } },
@@ -330,4 +331,58 @@ test('toRpduProposal exposes NDA state, checker and canCheck per seat', () => {
 
 test('toProponentProposal carries no NDA fields', () => {
   assert.equal(JSON.stringify(toProponentProposal(row())).includes('"nda"'), false);
+});
+
+// ---- Evaluation Summary ----
+
+test('proponent: a published summary releases the round; raw feedback stays only for legacy rounds', () => {
+  const r = row(); r.status = 'REVISION_REQUESTED'; r.current_round = 2;
+  r.summaries = [{ id: 'sum-2', round: 2, outcome: 'REVISION_REQUESTED', points: { objectives: 'Tighten.' }, remarks: 'Overall fine.', cover_note: 'Please address the sampling plan.', file_url: 'https://x/summary-2.docx', prepared_by: 'Rp-id', updated_at: '2026-11-08T01:00:00Z', published_by: 'Rp-id', published_at: '2026-11-08T02:00:00Z', publisher: { first_name: 'Rhea', last_name: 'Po' } }];
+  const out = toProponentProposal(r);
+  assert.deepEqual(out.summaries.map((s) => s.round), [2]);
+  assert.deepEqual(out.summaries[0].recommendations.map((x) => x.blindLabel), ['Evaluator A', 'Evaluator B', 'Evaluator C']);
+  assert.equal(out.summaries[0].coverNote, 'Please address the sampling plan.');
+  assert.deepEqual(out.feedback.map((f) => f.round), [1], 'round 1 closed before summaries existed → legacy raw feedback; round 2 has a summary → no raw feedback');
+  assert.equal(JSON.stringify(out).includes('Rhea'), false);
+});
+
+test('proponent: nothing about the current round leaks while AWAITING_SUMMARY', () => {
+  const r = row(); r.status = 'AWAITING_SUMMARY'; r.current_round = 2;
+  r.summaries = [{ id: 'd', round: 2, outcome: null, points: {}, remarks: '', cover_note: '', file_url: null, prepared_by: 'Rp-id', updated_at: 't', published_by: null, published_at: null, publisher: null }];
+  const out = toProponentProposal(r);
+  assert.equal(out.summaries.length, 0, 'drafts are invisible');
+  assert.deepEqual(out.feedback.map((f) => f.round), [1]);
+  assert.equal(out.canUploadRevision, false);
+  assert.equal(out.status, 'AWAITING_SUMMARY');
+});
+
+test('rpdu: seed, computed outcome and flags while AWAITING_SUMMARY', () => {
+  const r = row(); r.status = 'AWAITING_SUMMARY'; r.current_round = 1; r.summaries = [];
+  const out = toRpduProposal(r);
+  assert.equal(out.computedOutcome, 'REVISION_REQUESTED');
+  assert.equal(out.canSaveSummary, true); assert.equal(out.canPublishSummary, true);
+  assert.equal(out.summarySeed.round, 1); assert.ok(out.summarySeed.points.objectives.includes('Evaluator'));
+});
+
+test('rpdu: summaries list drafts and published rows; no seed once a row exists; nulls outside AWAITING_SUMMARY', () => {
+  const r = row(); r.status = 'AWAITING_SUMMARY'; r.current_round = 1;
+  r.summaries = [{ id: 'd', round: 1, outcome: null, points: { objectives: 'x' }, remarks: 'r', cover_note: 'c', file_url: null, prepared_by: 'Rp-id', updated_at: 't', published_by: null, published_at: null, publisher: null }];
+  const out = toRpduProposal(r);
+  assert.equal(out.summarySeed, null);
+  assert.equal(out.summaries.length, 1);
+  assert.equal(out.summaries[0].isPublished, false);
+  assert.equal(out.summaries[0].publishedBy, null);
+  assert.deepEqual(out.summaries[0].recommendations.map((x) => x.recommendation), ['APPROVAL', 'MAJOR_MODIFICATIONS', 'MAJOR_MODIFICATIONS']);
+  const open = toRpduProposal(row());
+  assert.equal(open.computedOutcome, null);
+  assert.equal(open.canSaveSummary, false);
+  assert.equal(open.canPublishSummary, false);
+  assert.equal(open.summarySeed, null);
+  assert.deepEqual(open.summaries, []);
+});
+
+test('blind review carries no summaries', () => {
+  const r = row(); r.summaries = [{ id: 'x', round: 1, published_at: 't', cover_note: 'secret' }];
+  assert.equal('summaries' in toBlindReview(r, 'r-a'), false);
+  assert.equal(JSON.stringify(toBlindReview(r, 'r-a')).includes('secret'), false);
 });

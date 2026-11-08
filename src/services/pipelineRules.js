@@ -8,6 +8,7 @@ const ANONYMITY_GATE_REASON = 'Record the manuscript anonymity check before assi
 const STATUS = Object.freeze({
   PENDING_ASSIGNMENT: 'PENDING_ASSIGNMENT',
   UNDER_REVIEW: 'UNDER_REVIEW',
+  AWAITING_SUMMARY: 'AWAITING_SUMMARY',
   REVISION_REQUESTED: 'REVISION_REQUESTED',
   APPROVED: 'APPROVED',
   REJECTED: 'REJECTED',
@@ -17,7 +18,9 @@ const STATUS = Object.freeze({
 
 const ALLOWED_TRANSITIONS = Object.freeze({
   PENDING_ASSIGNMENT: ['UNDER_REVIEW'],
-  UNDER_REVIEW: ['REVISION_REQUESTED', 'APPROVED', 'REJECTED', 'PENDING_ASSIGNMENT'],
+  UNDER_REVIEW: ['AWAITING_SUMMARY', 'PENDING_ASSIGNMENT'],
+  // All three seats submitted; the RPDU Head compiles and publishes the Evaluation Summary, which applies the outcome.
+  AWAITING_SUMMARY: ['REVISION_REQUESTED', 'APPROVED', 'REJECTED'],
   REVISION_REQUESTED: ['UNDER_REVIEW'],
   APPROVED: ['FORWARDED_TO_REO'],
   REJECTED: [],
@@ -297,19 +300,72 @@ const buildActionSheetSeed = (evaluations) => {
   return { points, otherComments };
 };
 
-/** Keeps only known point ids, trims, enforces lengths, and requires at least one comment. */
-const validateActionSheetInput = ({ points, otherComments } = {}) => {
+/** Per-point consolidated comments: keeps only known point ids (all 19, '' when absent), trims, and caps each at MAX_ACTION_SHEET_COMMENT. */
+const validatePoints = (points) => {
   const errors = [];
-  const value = { points: {}, otherComments: trimmed(otherComments) };
+  const value = {};
   const source = points && typeof points === 'object' && !Array.isArray(points) ? points : {};
   for (const point of ASSESSMENT_POINTS) {
     const text = trimmed(source[point.id]);
     if (text.length > MAX_ACTION_SHEET_COMMENT) errors.push(`Comment for "${point.label}" must be at most ${MAX_ACTION_SHEET_COMMENT} characters`);
-    value.points[point.id] = text;
+    value[point.id] = text;
   }
+  const known = new Set(ASSESSMENT_POINTS.map((point) => point.id));
+  const unknown = Object.keys(source).filter((id) => !known.has(id));
+  return { errors, value, unknown };
+};
+
+/** Keeps only known point ids, trims, enforces lengths, and requires at least one comment. */
+const validateActionSheetInput = ({ points, otherComments } = {}) => {
+  const checked = validatePoints(points);
+  const errors = [...checked.errors];
+  const value = { points: checked.value, otherComments: trimmed(otherComments) };
   if (value.otherComments.length > MAX_OTHER_COMMENTS) errors.push(`Other comments must be at most ${MAX_OTHER_COMMENTS} characters`);
   if (!Object.values(value.points).some(Boolean) && !value.otherComments) errors.push('Write at least one comment before generating the action sheet');
   return { ok: errors.length === 0, errors, value };
+};
+
+// ---- Evaluation Summary: compiled by the RPDU Head while the round is AWAITING_SUMMARY; publishing applies the round outcome ----
+
+const MAX_SUMMARY_REMARKS = 5000;
+const MAX_COVER_NOTE = 2000;
+
+/** The summary may be saved while the proposal awaits it, for the current round, until it is published. */
+const canSaveSummary = ({ status, round, currentRound, published }) => {
+  if (status !== STATUS.AWAITING_SUMMARY) return { ok: false, reason: 'The summary can be compiled only while the round awaits its summary' };
+  if (Number(round) !== Number(currentRound)) return { ok: false, reason: 'Only the current round can be summarised' };
+  if (published) return { ok: false, reason: 'This summary was already published' };
+  return { ok: true };
+};
+
+/** Publishing needs everything saving does, plus a full panel of recommendations that resolves to an outcome. */
+const canPublishSummary = ({ recommendations, ...facts }) => {
+  const save = canSaveSummary(facts);
+  if (!save.ok) return save;
+  if (resolveRoundOutcome(Array.isArray(recommendations) ? recommendations : []) === null) return { ok: false, reason: 'All three evaluations are required before publishing' };
+  return { ok: true };
+};
+
+/** Trims and caps the summary; keeps only non-empty known points, rejects unknown ids; the cover note is required only on publish. */
+const validateSummaryInput = ({ points, remarks, coverNote } = {}, { forPublish = false } = {}) => {
+  const checked = validatePoints(points);
+  const errors = [...checked.errors];
+  if (checked.unknown.length > 0) errors.push(`Unknown assessment point: ${checked.unknown.join(', ')}`);
+  const value = {
+    points: Object.fromEntries(Object.entries(checked.value).filter(([, text]) => text)),
+    remarks: trimmed(remarks),
+    coverNote: trimmed(coverNote),
+  };
+  if (value.remarks.length > MAX_SUMMARY_REMARKS) errors.push(`Overall remarks must be at most ${MAX_SUMMARY_REMARKS.toLocaleString('en-US')} characters`);
+  if (value.coverNote.length > MAX_COVER_NOTE) errors.push(`Cover note must be at most ${MAX_COVER_NOTE.toLocaleString('en-US')} characters`);
+  if (forPublish && !value.coverNote) errors.push('Write a cover note for the proponent before publishing');
+  return errors.length === 0 ? { ok: true, value } : { ok: false, errors };
+};
+
+/** Seeds the Evaluation Summary from the round's evaluations, exactly as the action sheet is seeded. */
+const buildSummarySeed = (evaluations) => {
+  const seed = buildActionSheetSeed(evaluations);
+  return { points: seed.points, remarks: seed.otherComments };
 };
 
 const validateDeclineInput = ({ reason, note } = {}) => {
@@ -355,4 +411,5 @@ module.exports = {
   canRespondToInvitation, canBuildActionSheet, canPostClarification, buildActionSheetSeed,
   validateActionSheetInput, validateDeclineInput, validateClarificationBody, countAwaitingReply, parseRound,
   NDA_STATE, NDA_WAIVED_SENTINEL, MAX_NDA_NOTE, ndaStateFor, canUploadNda, canCheckNda, canViewManuscript, validateNdaCheckInput,
+  MAX_SUMMARY_REMARKS, MAX_COVER_NOTE, canSaveSummary, canPublishSummary, validateSummaryInput, buildSummarySeed,
 };

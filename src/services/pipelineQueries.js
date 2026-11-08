@@ -34,6 +34,8 @@ const GRAPH_SELECT = `
     preparer:users!proposal_action_sheets_prepared_by_fkey(first_name, middle_name, last_name, suffix)),
   clarifications:revision_clarifications(id, round, author_id, body, created_at,
     author:users!revision_clarifications_author_id_fkey(first_name, middle_name, last_name, suffix)),
+  summaries:round_summaries(id, round, outcome, points, remarks, cover_note, file_url, prepared_by, updated_at, published_by, published_at,
+    publisher:users!round_summaries_published_by_fkey(first_name, middle_name, last_name, suffix)),
   history:detailed_proposal_status_history(id, status, round, note, changed_by, changed_at,
     actor:users!detailed_proposal_status_history_changed_by_fkey(role, first_name, middle_name, last_name, suffix))
 `;
@@ -146,6 +148,22 @@ const clarificationsOf = (row, withName) => many(row.clarifications).slice()
   .sort((a, b) => (Date.parse(a.created_at) - Date.parse(b.created_at)) || String(a.id).localeCompare(String(b.id)))
   .map((c) => ({ id: c.id, round: c.round, authorRole: clarificationRole(row, c), ...(withName ? { authorName: fullName(one(c.author)) || 'RPDU' } : {}), body: c.body, createdAt: c.created_at }));
 
+// A round's recommendations are derived from the seats' submissions in blind-label order, never stored on the summary row.
+// Every seat is listed; a seat that has not submitted for the round carries recommendation null.
+const recommendationsFor = (row, round) => sortedReviews(row).map((review) => ({
+  blindLabel: review.blindLabel,
+  recommendation: many(review.submissions).find((s) => Number(s.round) === Number(round))?.recommendation || null,
+}));
+
+const summaryRowsOf = (row) => many(row.summaries).slice().sort((a, b) => a.round - b.round);
+
+// RPDU sees drafts and who published; the proponent sees published summaries only, never the publisher; evaluators see none.
+const summariesOf = (row, forRpdu) => summaryRowsOf(row).filter((s) => forRpdu || s.published_at).map((s) => ({
+  round: s.round, outcome: s.outcome || null, recommendations: recommendationsFor(row, s.round), points: s.points || {}, remarks: s.remarks || '',
+  coverNote: s.cover_note || '', fileUrl: s.file_url || null, publishedAt: s.published_at || null,
+  ...(forRpdu ? { publishedBy: fullName(one(s.publisher)) || null, updatedAt: s.updated_at || null, isPublished: Boolean(s.published_at) } : {}),
+}));
+
 const openRoundFacts = (row) => ({ status: row.status, round: row.current_round, currentRound: row.current_round });
 
 const historyOf = (row) => many(row.history).slice().sort((a, b) => Date.parse(a.changed_at) - Date.parse(b.changed_at));
@@ -217,6 +235,15 @@ const toRpduProposal = (row) => {
       .map((s) => ({ blindLabel: seat.blindLabel, checklist: s.checklist, remarks: s.remarks })))),
   } : null;
   const clarifications = clarificationsOf(row, true);
+  const currentSummary = summaryRowsOf(row).find((s) => Number(s.round) === Number(row.current_round)) || null;
+  const summaryFacts = { status: row.status, round: row.current_round, currentRound: row.current_round, published: Boolean(currentSummary?.published_at) };
+  const currentRecommendations = recommendationsFor(row, row.current_round).map((r) => r.recommendation).filter(Boolean);
+  const canSaveSummary = rules.canSaveSummary(summaryFacts).ok;
+  const summarySeed = canSaveSummary && !currentSummary ? {
+    round: row.current_round,
+    ...rules.buildSummarySeed(panel.flatMap((seat) => seat.submissions.filter((s) => s.round === row.current_round)
+      .map((s) => ({ blindLabel: seat.blindLabel, checklist: s.checklist, remarks: s.remarks })))),
+  } : null;
   return {
     ...base(row),
     fundingClassification: row.funding_classification || null,
@@ -238,6 +265,11 @@ const toRpduProposal = (row) => {
     clarifications,
     canClarify: rules.canPostClarification(openRoundFacts(row)).ok,
     awaitingReply: rules.countAwaitingReply(clarifications, row.current_round),
+    summaries: summariesOf(row, true),
+    summarySeed,
+    canSaveSummary,
+    canPublishSummary: rules.canPublishSummary({ ...summaryFacts, recommendations: currentRecommendations }).ok,
+    computedOutcome: row.status === rules.STATUS.AWAITING_SUMMARY ? rules.resolveRoundOutcome(currentRecommendations) : null,
   };
 };
 
@@ -279,7 +311,9 @@ const canUpdateAfterAihr = (row) => Boolean(row.concept_proposal_id && technical
 const toProponentProposal = (row) => {
   const reviews = sortedReviews(row);
   const rounds = [...new Set(reviews.flatMap((review) => many(review.submissions).map((s) => s.round)))].sort((a, b) => a - b)
-    .filter((round) => rules.isRoundClosed(row.status, round, row.current_round));
+    .filter((round) => rules.isRoundClosed(row.status, round, row.current_round))
+    // A round with a published Evaluation Summary is released through the summary; raw feedback remains only for legacy rounds.
+    .filter((round) => !summaryRowsOf(row).some((s) => Number(s.round) === round && s.published_at));
   return {
     ...base(row),
     manuscriptVersions: manuscriptVersions(row),
@@ -298,6 +332,7 @@ const toProponentProposal = (row) => {
     })),
     history: historyOf(row).map((h) => ({ status: h.status, round: h.round, note: h.note || '', changedAt: h.changed_at, actorRole: actorRoleFor(h, row.proponent_id) })),
     actionSheets: actionSheetsOf(row, false),
+    summaries: summariesOf(row, false),
     clarifications: clarificationsOf(row, false),
     canClarify: rules.canPostClarification(openRoundFacts(row)).ok,
   };
@@ -306,5 +341,5 @@ const toProponentProposal = (row) => {
 module.exports = {
   canUpdateAfterAihr,
   GRAPH_SELECT, fullName, technicalReviewReady, loadProposalGraph, listProposalGraphs, listEvaluators, listMyReviewIds, splitConcepts, listMyConcepts,
-  sortedReviews, invitationIssuedFor, invitationLetterIdFor, toRpduProposal, toBlindReview, toProponentProposal,
+  sortedReviews, recommendationsFor, invitationIssuedFor, invitationLetterIdFor, toRpduProposal, toBlindReview, toProponentProposal,
 };
