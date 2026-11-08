@@ -1,17 +1,14 @@
 const express = require('express');
 const router = express.Router();
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
-const { requireRole } = require('../../middlewares/auth/requireRole');
 const {
   getBudgetAllocationsForRpdu,
-  getEligibleBudgetProposals,
   getBudgetAllocationById,
   reviewBudgetAllocation,
-  reopenBudgetAllocation,
 } = require('../../controllers/rpdu/rpduBudgetAllocationController');
 
-// All RPDU budget routes require an RPDU or ADMIN session
-router.use(requireAuth, requireRole('RPDU', 'ADMIN'));
+// All RPDU budget routes require authentication
+router.use(requireAuth);
 
 /**
  * @route   GET /api/rpdu/budget-allocations
@@ -19,13 +16,6 @@ router.use(requireAuth, requireRole('RPDU', 'ADMIN'));
  * @access  Private (RPDU/Admin)
  */
 router.get('/', getBudgetAllocationsForRpdu);
-
-/**
- * @route   GET /api/rpdu/budget-allocations/eligible
- * @desc    Cleared proposals that still need a line-item budget (registered before '/:allocationId')
- * @access  Private (RPDU/Admin)
- */
-router.get('/eligible', getEligibleBudgetProposals);
 
 /**
  * @route   GET /api/rpdu/budget-allocations/:allocationId
@@ -40,12 +30,5 @@ router.get('/:allocationId', getBudgetAllocationById);
  * @access  Private (RPDU/Admin)
  */
 router.post('/:allocationId/review', reviewBudgetAllocation);
-
-/**
- * @route   POST /api/rpdu/budget-allocations/:allocationId/reopen
- * @desc    Reopen an accepted budget for editing (refused once the contract is notarized)
- * @access  Private (RPDU/Admin)
- */
-router.post('/:allocationId/reopen', reopenBudgetAllocation);
 
 module.exports = router;

@@ -44,8 +44,8 @@ const formatTrackingProposal = (proposal) => {
     }
     if (clearance) {
       stage = 'Budget Approval';
-      pendingAction = budget ? 'Accept the line-item budget' : 'Prepare the line-item budget';
-      responsible = 'RPDU';
+      pendingAction = budget ? 'Approve the budget allocation' : 'Submit the budget allocation';
+      responsible = budget ? 'RPDU' : 'Proponent';
       destination = null;
       if (budget?.is_approved === true) {
         stage = 'Contract';

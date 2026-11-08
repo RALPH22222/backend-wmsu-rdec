@@ -332,7 +332,7 @@ const getMyProposals = async (req, res, next) => {
 
     let query = client
       .from('concept_proposals')
-      .select(`*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(first_name, last_name, email, departments:department_id(name)), preliminary_screenings(${screeningSelection(req.portalAccess?.role)})`)
+      .select(`*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(first_name, last_name, email, departments:department_id(name)), preliminary_screenings(${screeningSelection(req.portalAccess?.role)}), detailed_proposals(id, status, clearance:technical_clearances(id, issued_at), budget:budget_allocations(id, is_approved))`)
       .eq('proponent_id', userId)
       .order('submitted_at', { ascending: false });
     const callId = req.query?.call_id || req.query?.call_for_proposal_id;
@@ -375,7 +375,7 @@ const getProposalById = async (req, res, next) => {
 
     let query = client
       .from('concept_proposals')
-      .select(`*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(id, first_name, last_name, email, role, departments:department_id(name)), preliminary_screenings(${screeningSelection(req.portalAccess?.role)})`)
+      .select(`*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(id, first_name, last_name, email, role, departments:department_id(name)), preliminary_screenings(${screeningSelection(req.portalAccess?.role)}), detailed_proposals(id, status, clearance:technical_clearances(id, issued_at), budget:budget_allocations(id, is_approved))`)
       .eq('id', id);
     if (!['ADMIN', 'RPDU'].includes(req.portalAccess?.role)) query = query.eq('proponent_id', userId);
     const { data, error } = await query.maybeSingle();

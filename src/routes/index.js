@@ -32,6 +32,7 @@ router.use('/profile', proponentProfileRoutes);
 router.use('/proponent/concept-proposals', conceptProposalRoutes);
 router.use('/concept-proposals', conceptProposalRoutes);
 router.use('/proponent/budget-allocations', budgetAllocationRoutes);
+router.use('/budget-allocations', budgetAllocationRoutes);
 
 // Call for Proposals & RPDU Module
 router.use('/calls', callRoutes);

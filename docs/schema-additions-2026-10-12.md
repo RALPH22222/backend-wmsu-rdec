@@ -340,14 +340,3 @@ end $$;
 `duration_set_by` is declared inline, so the FK is named `detailed_proposals_duration_set_by_fkey`, which `GRAPH_SELECT` embeds.
 
 **Why.** RPDU decides the project period (start date and duration in months) after the technical review. Until now the Professional Service Contract took its dates from the LIB at render time, so they drifted on every read; the stored period makes them stable. All five columns are set together or not at all (the check constraint). No backfill: existing proposals have no period, and the contract gate applies to them too.
-
-
-## 19. Budget allocations updated_at (2026-11-08; sql/budget_allocations_updated_at.sql)
-
-```sql
-alter table public.budget_allocations add column if not exists updated_at timestamptz not null default now();
-update public.budget_allocations set updated_at = created_at where updated_at is null;
-notify pgrst, 'reload schema';
-```
-
-**Why.** The Line-Item Budget editor moved from the proponent to RPDU, and more than one RPDU officer can open the same budget. The editor sends back the `updated_at` it loaded; the save filters its `update … where updated_at = <loaded>` and answers 409 when another save got there first. There is no trigger: the controllers (`submitBudgetAllocation`, `reopenBudgetAllocation`, and `reviewBudgetAllocation` on accept/return) set `updated_at` explicitly on every write. Adding the column with its default fills existing rows with the time it ran; the `where updated_at is null` update is only a guard for a column added without the default.
