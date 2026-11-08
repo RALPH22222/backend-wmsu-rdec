@@ -7,7 +7,7 @@ const { saveInvitation } = require('../src/services/aihrInvitation');
 const rules = require('../src/services/aihrRules');
 const { localDate } = require('../src/utils/callWindow');
 
-const invitation = () => ({ proponent_id: 'owner', recipients: [{ status: 'sent', sentAt: 'date', messageId: 'id' }], proxy_requests: [] });
+const invitation = () => ({ proponent_id: 'owner', recipients: [{ status: 'sent', sentAt: new Date().toISOString(), messageId: 'id' }], proxy_requests: [] });
 const row = () => ({ proponent: { id: 'owner', first_name: 'Owner', email: 'owner@example.org' }, screening: { decision: 'PASS' }, detail: { status: 'PENDING_ASSIGNMENT', detailed_file_url: 'https://example.supabase.co/storage/v1/object/sign/proposals/a.pdf' }, invitation: invitation() });
 
 test('only qualified concepts without an AIHR result can be invited, and recipient replacement is ignored', async (t) => {

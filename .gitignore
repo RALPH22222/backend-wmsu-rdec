@@ -10,5 +10,6 @@
 !/sql/record_technical_certificate_round1.sql
 !/sql/aihr_outsource_routing.sql
 !/sql/concept_proposal_multiple_agendas.sql
+!/sql/aihr_call_readiness_responses.sql
 .env
 

@@ -1,12 +1,12 @@
 # AIHR invitation and verdict gate
 
-Updated 2026-11-05. The user requires system-sent invitations before RPDU records an offline AIHR result. Verdicts unlock on the scheduled **date** in Asia/Manila, regardless of the event's time of day. No verdict is automatic.
+Updated 2026-11-08. The user requires system-sent invitations before RPDU records an offline AIHR result. Verdicts unlock on the scheduled **date** in Asia/Manila, regardless of the event's time of day. No verdict is automatic.
 
 ## Staff workflow
 
 1. Pass preliminary screening and collect the detailed manuscript.
-2. Open **AIHR Invitations** at `/rpdu/aihr-invitations` (or `/admin/aihr-invitations`). Select individual qualified proposals or **Select all qualified**. New invitations require no existing AIHR result or started technical review. Prepare the event date, Manila time and venue, then save the selected drafts. The backend automatically addresses each draft to its registered proponent; supplied recipient replacements are ignored.
-3. Review each draft and explicitly send the selection. One click processes invitations individually, showing per-proposal results so a failure does not erase successful sends. Saving drafts sends nothing. Confirmed and uncertain sends cannot be selected again. The list reads all pages rather than silently stopping at the Data API's default limit.
+2. Open **AIHR Invitations** at `/rpdu/aihr-invitations` (or `/admin/aihr-invitations`). The page automatically uses the current open call and shows its title, every screening passer, detailed submission counts, and the missing-submission list. There is no call selector. If no call is open, it shows an empty state instead of selecting an older call. Invite one qualified proposal immediately, or select multiple/all eligible proposals when every passer in that call has submitted a real manuscript. New invitations require no AIHR result or started technical review.
+3. Enter the event date, Manila time and venue, review the selected recipients, then click **Send** once. There is no separate Save/Prepare/Draft step. The backend records the details and claims delivery using the returned version before sending to the registered proponent. Sending multiple invitations records each outcome independently. Eligible expired unanswered/proxy invitations archive the previous round as part of this same action. Uncertain sends still require reconciliation and cannot be selected again.
 4. Refresh invitation and verdict status. Every listed recipient needs confirmed mail-service acceptance. On or after the scheduled date, RPDU records `CONDITIONALLY_APPROVED` or `FAIL` and attaches the result summary. A conditional verdict also requires `INSTITUTIONAL` or `OUTSOURCE`. The presentation date is taken from the invitation.
 
 `INSTITUTIONAL` continues to en banc deliberation. `OUTSOURCE` closes internal processing and appears in the RPDU/Admin outsourced-project compilation with documents already received by the system. Historical `PASS` rows remain readable, but new `PASS` verdicts are rejected.
@@ -17,17 +17,22 @@ Mail acceptance proves neither inbox receipt nor attendance. Attendance and eval
 
 Proponents open **AIHR Invitations** at `/proponent/aihr-invitations`. Only accepted invitations bound to their user ID and a currently owned proposal appear. Drafts and other proponents' invitations are excluded; recipient email addresses and dispatch evidence are not returned by this endpoint.
 
-If unable to attend, the proponent submits the proxy's full name and position. A request starts **PENDING**. RPDU/ADMIN approves or rejects it in the staff page's **Proxy requests** section. The proponent sees that decision after refresh. Pending does not authorize representation. Rejected requests remain in history and permit another nomination; a pending or approved request prevents duplicates. Decisions retain actor/time and cannot silently change the nominee. Requests and decisions close once an AIHR result is recorded. Proxy approval does not bypass the invitation/date verdict gate or automatically mark attendance.
+Each successful send opens a **48-hour reply window**. The proponent can confirm attendance, decline the invitation, or request a proxy. The server rejects late replies. No reply automatically fails or removes a proposal. If unable to attend, the proponent submits the proxy's full name and position. A request starts **PENDING**. RPDU/ADMIN approves or rejects it in the staff page's **Proxy requests** section. The proponent sees that decision after refresh. Pending does not authorize representation. Rejected requests remain in history and permit another nomination; a pending or approved request prevents duplicates in the current invitation round. Decisions retain actor/time and cannot silently change the nominee. Requests and decisions close once an AIHR result is recorded. Proxy approval does not bypass the invitation/date verdict gate or automatically mark attendance. Once the reply window expires, RPDU may send a new invitation for unanswered or proxy cases. The new round may have a new schedule and has its own 48-hour response window after sending; previous schedules, acceptance evidence and responses remain in immutable history. Earlier proxy requests remain readable, but cannot be decided for the new round and their approvals do not carry over. Confirmed and declined invitations are retained and are not eligible for this unanswered/proxy re-invitation action.
 
 ## API and safeguards
 
-Both routes require existing RPDU/ADMIN authorization and screening/manuscript/transition checks:
+The portal uses one action, protected by existing RPDU/ADMIN authorization and screening/manuscript/transition checks:
 
-- `PUT /api/aihr/concepts/:id/invitation`: save date, time, venue and, for updates, `expectedVersion`. The server derives the sole recipient from proposal ownership.
-- `POST /api/aihr/concepts/:id/invitation/send`: send one saved `recipientEmail` using `expectedVersion`.
+- `POST /api/aihr/concepts/:id/invitation/dispatch`: accept event date, time, venue, `expectedVersion` for existing invitations, `restart: true` for eligible expired rounds, and `allPassers: true` for bulk delivery. Persist the event details and send in the same request. The registered owner supplies the recipient identity; the dispatch uses the freshly persisted version. SMTP errors remain observable and retries retain duplicate-delivery protection.
+
+The existing preparation and saved-send routes remain for compatibility with older clients; the current portal does not expose them as separate steps:
+
+- `PUT /api/aihr/concepts/:id/invitation`: save date, time, venue and, for updates, `expectedVersion`. Bulk operations send `allPassers: true`; eligible expired invitations send `restart: true` to atomically archive the previous round and prepare a new draft. The server derives the sole recipient from proposal ownership.
+- `POST /api/aihr/concepts/:id/invitation/send`: send one saved `recipientEmail` using `expectedVersion`; bulk sends also use `allPassers: true`. A draft saved for bulk delivery retains its readiness requirement even when called without that flag.
 
 Additional routes:
 
+- PROPONENT `POST /api/aihr/concepts/:id/invitation/reply`: record `response: CONFIRMED` or `DECLINED` with `expectedVersion`. The backend binds the authenticated owner; a database RPC locks ownership and the current invitation, checks deadline/version/proxy conflicts, and timestamps the response.
 - PROPONENT `GET /api/aihr/invitations/mine`: return only their accepted invitations and proxy history.
 - PROPONENT `POST /api/aihr/concepts/:id/proxy`: submit `proxyName` and `proxyPosition`, after verifying invitation ownership and qualification.
 - RPDU/ADMIN `PUT /api/aihr/proxy-requests/:id`: decide a pending request with `status: APPROVED` or `REJECTED`.
@@ -40,10 +45,10 @@ The routing write uses `rpdu_record_aihr_verdict` so verdict, classification and
 
 ## Delivery and operational limits
 
-- Event details and recipient identities lock after any dispatch is sending, sent, or uncertain. There is no rescheduling/cancellation interface in this change.
+- Event details and recipient identities lock after any dispatch is sending, sent, or uncertain. A new schedule can be set only through the explicit expired unanswered/proxy re-invitation action; arbitrary rescheduling/cancellation is not provided.
 - An uncertain or stuck dispatch requires administrative reconciliation against mail-provider evidence; there is no reconciliation interface or automatic resend. Never mark delivery accepted without evidence.
 - Invitations cannot be sent after the event date to manufacture eligibility for a historical verdict. Send ahead of time or on the event date.
-- Existing invitations are not rewritten. Legacy unsent drafts can be saved with the registered proponent; previously sent evaluator invitations retain their evidence and do not become proponent portal invitations. New proponent invitations do not implement evaluator invitations or proxy cancellation/replacement after approval.
+- Existing invitations are not rewritten. Legacy unsent drafts can be saved with the registered proponent; previously sent evaluator invitations retain their evidence and do not become proponent portal invitations. New proponent invitations do not implement evaluator invitations or proxy cancellation/replacement within an active invitation round.
 - Render Free blocks the SMTP ports used by the current mailer. Working SMTP hosting or a separately implemented HTTPS mail transport is required before a real consultation demonstration. Credentials and transport were not changed here.
 
 ## Release and verification
@@ -59,3 +64,9 @@ The second migration removes privileges inherited from Supabase defaults. The th
 The 2026-11-05 routing change adds `sql/aihr_outsource_routing.sql`. It has not been applied to `pirqttlfwbdxgudobhzr`. Review and apply it before deploying the matching backend/frontend release.
 
 Checks: backend 209 tests passed; frontend 45 tests passed; frontend build and focused lint passed. Isolated PostgreSQL-compatible tests covered the invitation/date guard, registered-recipient enforcement, pending-only proxy submission, owner checks, duplicate prevention, RPDU-only immutable decisions, rejection history and browser-role denial. Desktop/mobile browser checks used real components with mocked authentication/API/mail: selected/all drafts, no email on save, explicit sends, partial failure/retry, own portal invitation, proxy rejection/re-request/approval and no overflow passed. A separate UI review found no material issues; the targeted detector returned no findings. No real emails or proposal/proxy records were created. An authenticated deployed end-to-end rehearsal remains outstanding.
+
+Applied and catalog-verified on 2026-11-08: `sql/aihr_call_readiness_responses.sql`. Adds round/history/reply fields, per-round proxy uniqueness, service-role-only response/restart RPCs, and call-readiness guards for bulk invitations. Existing invitation, proxy, and AIHR-result rows remain intact. Roll back application code without removing round/history data or restoring concept-wide proxy uniqueness. Frontend/backend still require deployment. Focused API tests use mocked SMTP; no live email was sent during verification.
+
+Security verification: all four new functions use invoker security and a fixed empty search path; only service_role has EXECUTE. Both tables retain RLS and their existing private access. The project advisor also reports existing issues outside this change: [mutable search paths](https://supabase.com/docs/guides/database/database-linter?lint=0011_function_search_path_mutable) on check_email_exists and handle_new_user; [anonymous](https://supabase.com/docs/guides/database/database-linter?lint=0028_anon_security_definer_function_executable) and [authenticated](https://supabase.com/docs/guides/database/database-linter?lint=0029_authenticated_security_definer_function_executable) execution of older SECURITY DEFINER functions (check_email_exists, handle_new_user, rls_auto_enable); and [leaked-password protection](https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection) being disabled. These were not changed by this feature.
+
+The portal draft feature was removed at the user?s request. The dispatch endpoint is covered by mocked-mail tests for direct sending, invalid schedules, SMTP-unavailable retry, and duplicate-send protection. No additional database migration is required for this interface change.

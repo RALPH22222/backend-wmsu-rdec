@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 process.env.SUPABASE_URL = 'https://example.supabase.co';
 const queries = require('../src/services/aihrQueries');
 const rules = require('../src/services/aihrRules');
-const { validateInvitation, renderInvitation, saveInvitation, sendInvitationRecipient } = require('../src/services/aihrInvitation');
+const { validateInvitation, renderInvitation, saveInvitation, sendInvitationRecipient, dispatchInvitation } = require('../src/services/aihrInvitation');
 const { logVerdict } = require('../src/services/aihrActions');
 const { localDate } = require('../src/utils/callWindow');
 
@@ -61,6 +61,29 @@ function fixture(t, initial = true) {
 }
 
 const input = (f) => ({ conceptId: 'concept', actorId: 'staff', body: { recipientEmail: 'reviewer@example.org', expectedVersion: f.get().version } });
+
+test('one dispatch request saves event details and sends to the registered proponent without a separate draft action', async (t) => {
+  const f = fixture(t, false); let sends = 0;
+  const deps = { emailConfigured: () => true, sendNotificationEmail: async ({ recipient }) => { sends++; assert.equal(recipient.email, 'reviewer@example.org'); return 'accepted'; } };
+  const result = await dispatchInvitation(f.db, { conceptId: 'concept', actorId: 'staff', body: payload() }, deps);
+  assert.equal(result.invitation.recipients[0].status, 'sent');
+  assert.equal(result.invitation.event_time, '09:30');
+  assert.equal(sends, 1);
+  await assert.rejects(dispatchInvitation(f.db, { conceptId: 'concept', actorId: 'staff', body: { ...payload(), expectedVersion: f.get().version } }, deps), { status: 409 });
+  assert.equal(sends, 1);
+});
+
+test('direct dispatch preserves unsent details after unavailable SMTP and rejects invalid schedules without sending', async (t) => {
+  const f = fixture(t, false); let sends = 0;
+  const args = { conceptId: 'concept', actorId: 'staff', body: payload() };
+  const deps = { emailConfigured: () => true, sendNotificationEmail: async () => { sends++; return 'accepted'; } };
+  await assert.rejects(dispatchInvitation(f.db, { ...args, body: { ...payload(), eventTime: '24:00' } }, deps), { status: 400 });
+  assert.equal(f.get(), null); assert.equal(sends, 0);
+  await assert.rejects(dispatchInvitation(f.db, args, { emailConfigured: () => false }), { status: 503 });
+  assert.equal(f.get().recipients[0].status, 'not_sent');
+  await dispatchInvitation(f.db, { ...args, body: { ...payload(), expectedVersion: f.get().version } }, deps);
+  assert.equal(sends, 1); assert.equal(f.get().recipients[0].status, 'sent');
+});
 
 test('save is separate from sending; stale draft saves fail and accepted invitation details cannot change', async (t) => {
   const f = fixture(t, false);

@@ -66,6 +66,11 @@ test('saveAttendance simplifies present/absent recording using invitation date a
   assert.equal(res1.attendee_name, 'Mr. Reyes (Lecturer)');
   assert.equal(res1.attendee_role, 'PROXY');
 
+  // Prior-round proxy approval must not authorize the next invitation.
+  mockConcept.invitation.round_number = 2;
+  const nextRound = await saveAttendance(db, id, 'staff', { status: 'PRESENT' });
+  assert.equal(nextRound.attendee_role, 'PROPONENT');
+
   // Without approved proxy, uses proponent
   mockConcept.invitation.proxy_requests = [];
   const res2 = await saveAttendance(db, id, 'staff', { status: 'ABSENT' });

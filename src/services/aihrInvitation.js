@@ -5,6 +5,7 @@ const { localDate } = require('../utils/callWindow');
 const { escapeHtml } = require('./letterTemplates');
 const mail = require('./notificationMail');
 const { fullName } = require('./pipelineQueries');
+const { invitationResponse } = require('./aihrResponses');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -30,28 +31,37 @@ function validateInvitation(body, now = new Date()) {
 
 function renderInvitation(title, invitation, recipient) {
   const subject = `WMSU RDEC | AIHR invitation | ${title}`;
-  const text = `Dear ${recipient.name},\n\nYou are invited to the Agency In-House Review (AIHR) for the research proposal “${title}”.\n\nDate: ${invitation.event_date}\nTime: ${invitation.event_time.slice(0, 5)} (Asia/Manila)\nVenue: ${invitation.venue}\n\nThe AIHR presentation and review will take place outside the system. Please coordinate with RPDU for the presentation arrangements and applicable evaluation materials.\n\nResearch Project Development Unit\nWestern Mindanao State University`;
+  const text = `Dear ${recipient.name},\n\nYou are invited to the Agency In-House Review (AIHR) for the research proposal “${title}”.\n\nDate: ${invitation.event_date}\nTime: ${invitation.event_time.slice(0, 5)} (Asia/Manila)\nVenue: ${invitation.venue}\n\nPlease reply within 2 days (48 hours) after this invitation is sent. Sign in to the portal, open AIHR Invitations, and confirm attendance, decline, or request a proxy. If the reply window closes without a reply, RPDU may invite you again.\n\nThe AIHR presentation and review will take place outside the system. Please coordinate with RPDU for the presentation arrangements and applicable evaluation materials.\n\nResearch Project Development Unit\nWestern Mindanao State University`;
   return { subject, text, html: `<html lang="en"><head><meta charset="utf-8"><title>AIHR invitation</title></head><body style="font:16px/1.6 Arial,sans-serif;color:#0f172a;max-width:700px;padding:24px"><h1 style="font-size:24px">AIHR invitation</h1>${text.split('\n\n').map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('')}</body></html>` };
 }
 
-async function loadForInvitation(db, conceptId) {
+async function loadForInvitation(db, conceptId, allPassers) {
   const row = await queries.loadAihrConcept(db, conceptId);
   if (!row) throw fail(404, 'Screened proposal not found.');
   const gate = rules.canInviteProponent(queries.factsOf(row));
   if (!gate.ok) throw fail(409, gate.reason);
+  if (allPassers) await queries.assertCallReady(db, row.call_id);
   return row;
 }
 
 async function saveInvitation(db, { conceptId, actorId, body }) {
-  const row = await loadForInvitation(db, conceptId);
+  const row = await loadForInvitation(db, conceptId, body.allPassers === true);
   const proponent = one(row.proponent);
   if (!proponent?.id || !proponent.email) throw fail(409, 'The proponent needs a valid profile and email address before inviting.');
   // Recipient identity comes from proposal ownership, never from the browser selection.
   const input = validateInvitation({ ...body, recipients: [{ name: fullName(proponent), email: proponent.email }] });
   const existing = one(row.invitation);
-  if (locked(existing)) throw fail(409, 'Invitation details are locked after sending starts. Keep the sent event details unchanged.');
-  const values = { ...input, proponent_id: proponent.id, title: row.title, version: randomUUID(), updated_by: actorId, updated_at: new Date().toISOString() };
+  const restart = body.restart === true;
+  if (restart && (!existing || !invitationResponse(existing).canReinvite)) throw fail(409, 'Only unanswered or proxy invitations whose two-day reply window has closed can be invited again.');
+  if (locked(existing) && !restart) throw fail(409, 'Invitation details are locked after sending starts. Keep the sent event details unchanged.');
+  const values = { ...input, batch_required: body.allPassers === true, proponent_id: proponent.id, title: row.title, version: randomUUID(), updated_by: actorId, updated_at: new Date().toISOString() };
   if (existing && body.expectedVersion !== existing.version) throw fail(409, 'The invitation changed. Reload it before saving.');
+  if (restart) {
+    const result = await db.rpc('rpdu_restart_aihr_invitation', { p_concept_id: conceptId, p_actor_id: actorId, p_version: existing.version, p_event_date: input.event_date, p_event_time: input.event_time, p_venue: input.venue, p_all_passers: body.allPassers === true });
+    const invitation = one(result.data);
+    if (result.error || !invitation) throw fail(409, 'The invitation changed or cannot be invited again. Refresh before retrying.');
+    return invitation;
+  }
   const result = existing
     ? await db.from('aihr_invitations').update(values).eq('concept_proposal_id', conceptId).eq('version', existing.version).select('*').maybeSingle()
     : await db.from('aihr_invitations').insert({ ...values, concept_proposal_id: conceptId, created_by: actorId }).select('*').single();
@@ -60,9 +70,10 @@ async function saveInvitation(db, { conceptId, actorId, body }) {
 }
 
 async function sendInvitationRecipient(db, { conceptId, actorId, body }, deps = mail) {
-  const row = await loadForInvitation(db, conceptId);
+  const row = await loadForInvitation(db, conceptId, body?.allPassers === true);
   const invitation = one(row.invitation);
   if (!invitation) throw fail(409, 'Save and review the AIHR invitation first.');
+  if (invitation.batch_required && body?.allPassers !== true) await queries.assertCallReady(db, row.call_id);
   if (body?.expectedVersion !== invitation.version) throw fail(409, 'The invitation changed. Reload and review it before sending.');
   const recipient = invitation.recipients.find((r) => r.email === body.recipientEmail);
   if (!recipient) throw fail(400, 'Choose a recipient from the saved invitation.');
@@ -89,4 +100,12 @@ async function sendInvitationRecipient(db, { conceptId, actorId, body }, deps = 
   return { invitation: saved.data, warning: delivery.status === 'sent' ? null : delivery.status === 'failed' ? 'The mail service rejected the invitation. Correct the delivery problem and retry.' : 'Delivery is uncertain. Do not resend until staff reconcile delivery. Verdicts remain locked.' };
 }
 
-module.exports = { validateInvitation, renderInvitation, saveInvitation, sendInvitationRecipient };
+async function dispatchInvitation(db, { conceptId, actorId, body }, deps = mail) {
+  const invitation = await saveInvitation(db, { conceptId, actorId, body });
+  return sendInvitationRecipient(db, {
+    conceptId, actorId,
+    body: { expectedVersion: invitation.version, recipientEmail: invitation.recipients[0].email, allPassers: body.allPassers === true },
+  }, deps);
+}
+
+module.exports = { validateInvitation, renderInvitation, saveInvitation, sendInvitationRecipient, dispatchInvitation };

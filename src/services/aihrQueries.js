@@ -3,6 +3,7 @@ const pipelineRules = require('./pipelineRules');
 const { fullName } = require('./pipelineQueries');
 const { CODES } = require('./letterTemplates');
 const { researchAgendaList } = require('./researchAgendas');
+const { invitationResponse } = require('./aihrResponses');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -11,7 +12,7 @@ const departmentOf = (person) => one(person?.departments)?.name || person?.colle
 // Only concepts with a PASS screening have an AIHR stage; the inner join plus the filter below enforce that.
 // The letters embed is filtered to the en banc notice by the callers (an embed filter, so the parent row is not inner-joined).
 const CONCEPT_SELECT = `
-  id, title, research_agenda, research_agendas, custom_research_agenda, proposed_budget, submitted_at,
+  id, title, call_id, call:call_for_proposals(title), research_agenda, research_agendas, custom_research_agenda, proposed_budget, submitted_at,
   proponent:users!concept_proposals_proponent_id_fkey(id, email, first_name, middle_name, last_name, suffix, college_department, departments:department_id(name)),
   screening:preliminary_screenings!inner(decision, reviewed_at),
   invitation:aihr_invitations(*, proxy_requests:aihr_proxy_requests(*)),
@@ -45,6 +46,32 @@ const listAihrConcepts = async (db) => {
 
 const loadAihrConcept = async (db, id) =>
   (await run(db.from('concept_proposals').select(CONCEPT_SELECT).eq('id', id).eq('screening.decision', 'PASS').in('letters.template_code', [CODES.enBanc, CODES.aihrPass]).maybeSingle(), 'the concept proposal')) || null;
+
+async function assertCallReady(db, callId) {
+  if (!callId) throw fail(409, 'The proposal needs a call before invitations can be prepared.');
+  let count = 0;
+  for (let offset = 0; ; offset += 500) {
+    const rows = await run(db.from('concept_proposals').select('id, screening:preliminary_screenings!inner(decision), detail:detailed_proposals(detailed_file_url)')
+      .eq('call_id', callId).eq('screening.decision', 'PASS').order('id').range(offset, offset + 499), 'detailed submission readiness');
+    count += rows?.length || 0;
+    if ((rows || []).some((row) => pipelineRules.isPlaceholderUrl(one(row.detail)?.detailed_file_url, process.env.SUPABASE_URL))) {
+      throw fail(409, 'Every preliminary-screening passer in this call must submit a detailed proposal before AIHR invitations can be prepared or sent.');
+    }
+    if (!rows || rows.length < 500) break;
+  }
+  if (!count) throw fail(409, 'This call has no preliminary-screening passers to invite.');
+}
+
+function toAihrConcepts(rows) {
+  const totals = new Map();
+  for (const row of rows) {
+    const group = totals.get(row.call_id) || { passed: 0, submitted: 0 };
+    group.passed++;
+    group.submitted += Number(factsOf(row).detailedSubmitted);
+    totals.set(row.call_id, group);
+  }
+  return rows.map((row) => ({ ...toAihrConcept(row), callReadiness: { ...totals.get(row.call_id), ready: totals.get(row.call_id).passed === totals.get(row.call_id).submitted } }));
+}
 
 /** The facts the rules need, read off a CONCEPT_SELECT row. */
 const factsOf = (row) => {
@@ -80,6 +107,8 @@ const toAihrConcept = (row) => {
   return {
     id: row.id,
     title: row.title,
+    callId: row.call_id,
+    callTitle: one(row.call)?.title || 'Call for Proposals',
     researchAgenda: researchAgendaList(row).join('; '),
     proposedBudget: Number(row.proposed_budget) || 0,
     proponent: { id: proponent?.id || null, name: fullName(proponent) || 'Unknown proponent', email: proponent?.email || null, department: departmentOf(proponent) },
@@ -87,7 +116,12 @@ const toAihrConcept = (row) => {
     stage: rules.stageFor(facts),
     qualificationNotice: noticeOf(row, proponent?.id),
     attendance: (() => { const att = one(row.attendance); const p = Array.isArray(att?.participants) ? att.participants[0] : null; return att ? { presentedOn: att.presented_on, status: p?.status || 'PENDING', attendeeName: p?.name || null, updatedAt: att.updated_at } : null; })(),
-    invitation: facts.invitation,
+    invitation: facts.invitation ? {
+      ...facts.invitation,
+      proxy_requests: (facts.invitation.proxy_requests || []).filter((p) => (p.invitation_round || 1) === (facts.invitation.round_number || 1)),
+      proxy_history: (facts.invitation.proxy_requests || []).filter((p) => (p.invitation_round || 1) !== (facts.invitation.round_number || 1)),
+    } : null,
+    invitationResponse: invitationResponse(facts.invitation),
     verdictBlockedReason: rules.canLogVerdict(facts).reason || null,
     canManageInvitation: rules.canManageInvitation(facts).ok,
     canInviteProponent: rules.canInviteProponent(facts).ok && Boolean(proponent?.email),
@@ -106,4 +140,4 @@ const toAihrConcept = (row) => {
   };
 };
 
-module.exports = { CONCEPT_SELECT, listAihrConcepts, loadAihrConcept, factsOf, toAihrConcept };
+module.exports = { CONCEPT_SELECT, listAihrConcepts, loadAihrConcept, factsOf, toAihrConcept, toAihrConcepts, assertCallReady };

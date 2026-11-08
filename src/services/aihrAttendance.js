@@ -46,7 +46,7 @@ async function saveAttendance(db, conceptId, actorId, body) {
     if (!presentedOn || !isValidDate(presentedOn)) {
       throw fail(400, 'An AIHR invitation with an event date is required before recording attendance.');
     }
-    const approvedProxy = (concept.invitation?.proxy_requests || []).find((p) => p.status === 'APPROVED');
+    const approvedProxy = (concept.invitation?.proxy_requests || []).find((p) => p.status === 'APPROVED' && (p.invitation_round || 1) === (concept.invitation?.round_number || 1));
     const attendeeName = approvedProxy
       ? `${approvedProxy.proxy_name} (${approvedProxy.proxy_position})`
       : (concept.proponent?.name || 'Proponent');
