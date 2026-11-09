@@ -186,6 +186,11 @@ const submitBudgetAllocation = async (req, res) => {
       );
     }
 
+    // The LIB is entered only against the approved budget amount RPDU set (concept_proposals.proposed_budget).
+    const { data: approvedCp, error: approvedErr } = await db.from('concept_proposals').select('proposed_budget').eq('id', conceptProposalId).maybeSingle();
+    if (approvedErr) throw approvedErr;
+    if (!(Number(approvedCp?.proposed_budget) > 0)) throw fail(409, 'The approved budget has not been set');
+
     // Storage is reached only after proposal ownership and the saved allocation are resolved.
     const { data: existingAlloc, error: existingAllocError } = await db
       .from('budget_allocations')

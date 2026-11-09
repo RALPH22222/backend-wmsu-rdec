@@ -425,6 +425,31 @@ const validateProjectPeriodInput = ({ startDate, durationMonths } = {}) => {
 /** A detailed proposal row has a project period once `implementation_start` is set. */
 const hasProjectPeriod = (row) => Boolean(row && row.implementation_start);
 
+// Approved budget: RPDU records concept_proposals.proposed_budget after the technical review, until the LIB is accepted.
+const APPROVED_BUDGET_MAX = 100000000;
+
+/** RPDU may set the approved budget in the project-period window, unless the line-item budget is accepted. */
+const canSetApprovedBudget = ({ status, budgetAccepted }) => {
+  if (!PROJECT_PERIOD_STATUSES.has(status)) return { ok: false, reason: 'The approved budget is set after the technical review' };
+  if (budgetAccepted) return { ok: false, reason: 'The line-item budget is accepted; the approved budget is locked' };
+  return { ok: true };
+};
+
+/** Amount as a number or a plain numeric string (no thousands separators): positive, at most two decimals, at most APPROVED_BUDGET_MAX. */
+const validateApprovedBudgetInput = ({ amount } = {}) => {
+  const raw = typeof amount === 'number' ? String(amount) : trimmed(amount);
+  const value = /^[0-9]+(\.[0-9]{1,2})?$/.test(raw) ? Number(raw) : NaN;
+  if (!(value > 0)) return { ok: false, errors: ['Amount must be a positive number with at most two decimals'] };
+  if (value > APPROVED_BUDGET_MAX) return { ok: false, errors: ['Amount must not exceed ₱100,000,000.00'] };
+  return { ok: true, value: { amount: value } };
+};
+
+/** A detailed proposal row has an approved budget once its embedded concept's proposed_budget is above zero. */
+const hasApprovedBudget = (row) => {
+  const concept = Array.isArray(row?.concept) ? row.concept[0] : row?.concept;
+  return Number(concept?.proposed_budget) > 0;
+};
+
 module.exports = {
   MAX_EVALUATORS_PER_PROPOSAL, INVITATION_TEMPLATE_CODE, ANONYMITY_ATTESTATION_LABEL, ANONYMITY_GATE_REASON, STATUS, ALLOWED_TRANSITIONS, RECOMMENDATIONS,
   REVIEW_STATUS_FOR_RECOMMENDATION, BLIND_LABELS, ASSESSMENT_GROUPS, ASSESSMENT_POINTS, PRESENCE_VALUES,
@@ -439,4 +464,5 @@ module.exports = {
   NDA_STATE, NDA_WAIVED_SENTINEL, MAX_NDA_NOTE, ndaStateFor, canUploadNda, canCheckNda, canViewManuscript, validateNdaCheckInput,
   MAX_SUMMARY_REMARKS, MAX_COVER_NOTE, canSaveSummary, canPublishSummary, validateSummaryInput, buildSummarySeed,
   canSetProjectPeriod, validateProjectPeriodInput, hasProjectPeriod,
+  APPROVED_BUDGET_MAX, canSetApprovedBudget, validateApprovedBudgetInput, hasApprovedBudget,
 };

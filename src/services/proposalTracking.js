@@ -46,6 +46,10 @@ const formatTrackingProposal = (proposal) => {
       stage = 'Budget Approval';
       pendingAction = budget ? 'Approve the budget allocation' : 'Submit the budget allocation';
       responsible = budget ? 'RPDU' : 'Proponent';
+      if (!budget && !(Number(proposal.proposed_budget) > 0)) {
+        pendingAction = 'Set the approved budget amount';
+        responsible = 'RPDU';
+      }
       destination = null;
       if (budget?.is_approved === true) {
         stage = 'Contract';
@@ -119,7 +123,7 @@ const fetchProposalTracking = async (db) => {
   // Page through passed concepts so the dashboard does not silently stop at a row limit.
   for (let offset = 0; ; offset += 200) {
     const { data, error } = await db.from('concept_proposals').select(`
-      id,title,call_id,submitted_at,updated_at,
+      id,title,call_id,proposed_budget,submitted_at,updated_at,
       call:call_for_proposals(title),
       proponent:users!concept_proposals_proponent_id_fkey(first_name,middle_name,last_name,suffix),
       screening:preliminary_screenings!inner(decision,reviewed_at),

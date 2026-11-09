@@ -1,14 +1,15 @@
 const express = require('express');
 const router = express.Router();
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
+const { requireRole } = require('../../middlewares/auth/requireRole');
 const {
   getBudgetAllocationsForRpdu,
   getBudgetAllocationById,
   reviewBudgetAllocation,
 } = require('../../controllers/rpdu/rpduBudgetAllocationController');
 
-// All RPDU budget routes require authentication
-router.use(requireAuth);
+// All RPDU budget routes require an RPDU or ADMIN account
+router.use(requireAuth, requireRole('RPDU', 'ADMIN'));
 
 /**
  * @route   GET /api/rpdu/budget-allocations

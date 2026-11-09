@@ -133,6 +133,7 @@ Technical evaluation pipeline for detailed proposals. Every route requires a Sup
 | `DELETE` | `/api/pipeline/reviews/:reviewId` | RPDU, ADMIN | Removes an evaluator who has not yet submitted |
 | `PUT` | `/api/pipeline/proposals/:id/anonymity` | RPDU, ADMIN | Records or clears RPDU's manuscript anonymity check (`{ checked }`); the third evaluator cannot be assigned until it is recorded |
 | `PUT` | `/api/pipeline/proposals/:id/project-period` | RPDU, ADMIN | Sets the project period after the technical review; locked once the contract is notarized (`{ startDate, durationMonths }`) |
+| `PUT` | `/api/pipeline/proposals/:id/approved-budget` | RPDU, ADMIN | Records or changes the approved budget (`concept_proposals.proposed_budget`) after the technical review; locked once the line-item budget is accepted (`{ amount }`) |
 | `PUT` | `/api/pipeline/reviews/:reviewId/nda-check` | RPDU, ADMIN | Verifies or rejects an evaluator's uploaded NDA (`{ outcome: 'VERIFIED' | 'REJECTED', note? }`, a rejection needs a note); 409 when the NDA was re-uploaded or checked meanwhile |
 | `PUT` | `/api/pipeline/proposals/:id/revisions/:revisionId/check` | RPDU, ADMIN | Records or clears the cross-check of a revision against its action sheet (`{ checked, note? }`); locked once the proposal is rejected or forwarded |
 | `POST` | `/api/pipeline/proposals/:id/forward` | RPDU, ADMIN | Forwards an approved proposal to the Research Ethics Office once every gateway item passes (409 with `items` otherwise) |
@@ -152,6 +153,16 @@ Technical evaluation pipeline for detailed proposals. Every route requires a Sup
 | `POST` | `/api/pipeline/my-proposals/:id/clarifications` | PROPONENT | Asks RPDU a question in the round's clarification thread (`{ round, body }`, up to 2,000 characters); only while a revision is requested for that round |
 
 Schema changes behind these routes are logged in [`docs/schema-additions-2026-10-12.md`](docs/schema-additions-2026-10-12.md).
+
+### RPDU budget routes
+
+RPDU budget review routes (`/api/rpdu/budget-allocations`) require the RPDU or ADMIN role; any other role gets 403.
+
+| Method | Endpoint | Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/rpdu/budget-allocations` | RPDU, ADMIN | Lists budget allocations |
+| `GET` | `/api/rpdu/budget-allocations/:allocationId` | RPDU, ADMIN | One budget allocation |
+| `POST` | `/api/rpdu/budget-allocations/:allocationId/review` | RPDU, ADMIN | Accepts a budget allocation |
 
 ### AIHR endpoints
 

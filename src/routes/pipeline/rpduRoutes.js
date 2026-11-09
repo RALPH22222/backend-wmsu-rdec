@@ -157,6 +157,14 @@ router.put('/proposals/:id/project-period', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+router.put('/proposals/:id/approved-budget', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    const proposal = await actions.setApprovedBudget(req.db, { proposalId: req.params.id, actorId: req.user.id, body: { amount: req.body?.amount } });
+    res.json({ success: true, data: await proposalData(req, proposal) });
+  } catch (error) { next(error); }
+});
+
 router.post('/proposals/:id/forward', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');

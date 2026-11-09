@@ -519,6 +519,29 @@ const setProjectPeriod = async (db, { proposalId, actorId, body }) => {
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
+const peso = (amount) => `₱${Number(amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** RPDU records (or changes) the approved budget on the concept after the technical review; locked once the LIB is accepted. Never changes status. */
+const setApprovedBudget = async (db, { proposalId, actorId, body }) => {
+  const row = await mustLoad(db, proposalId);
+  if (!row.concept_proposal_id) throw fail(409, 'This proposal has no concept proposal to carry an approved budget');
+  const gate = rules.canSetApprovedBudget({ status: row.status, budgetAccepted: one(row.budget)?.is_approved === true });
+  if (!gate.ok) throw fail(409, gate.reason);
+  const input = rules.validateApprovedBudgetInput(body || {});
+  if (!input.ok) throw fail(400, input.errors.join('. '));
+  const { amount } = input.value;
+  const hadBudget = rules.hasApprovedBudget(row);
+  const previous = Number(one(row.concept)?.proposed_budget);
+  const now = new Date().toISOString();
+  const saved = await write(db.from('detailed_proposals').update({ updated_at: now }).eq('id', row.id).eq('status', row.status).select('id'), 'the approved budget');
+  if (!saved?.length) throw fail(409, 'The proposal changed. Refresh and try again');
+  const conceptSaved = await write(db.from('concept_proposals').update({ proposed_budget: amount, updated_at: now }).eq('id', row.concept_proposal_id).select('id'), 'the approved budget');
+  if (!conceptSaved?.length) throw fail(409, 'The proposal changed. Refresh and try again');
+  const note = hadBudget ? `Approved budget changed: ${peso(previous)} → ${peso(amount)}` : `Approved budget set: ${peso(amount)}`;
+  await appendHistory(db, { proposalId: row.id, status: row.status, round: row.current_round, note, by: actorId });
+  return queries.toRpduProposal(await mustLoad(db, row.id));
+};
+
 const forwardToReo = async (db, { proposalId, actorId }) => {
   const row = await mustLoad(db, proposalId);
   const { gateway } = queries.toRpduProposal(row);
@@ -703,6 +726,6 @@ const postClarification = async (db, { proposalId, round, userId, role, body }) 
 module.exports = {
   updateAfterAihr,
   fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, syncSeatStatuses, reconcileRound, submitReview,
-  submitDetailedProposal, uploadRevision, checkRevision, checkAnonymity, setProjectPeriod, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
+  submitDetailedProposal, uploadRevision, checkRevision, checkAnonymity, setProjectPeriod, setApprovedBudget, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
   uploadNda, checkNda, generateActionSheetFiles, saveSummary, publishSummary,
 };
