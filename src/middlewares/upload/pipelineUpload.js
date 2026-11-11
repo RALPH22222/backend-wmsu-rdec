@@ -10,13 +10,28 @@ const DOCUMENT_EXTENSIONS = {
 const IMAGE_EXTENSIONS = { 'image/jpeg': ['.jpg', '.jpeg'], 'image/png': ['.png'], 'image/webp': ['.webp'], 'image/gif': ['.gif'] };
 
 const SCAN_EXTENSIONS = { 'application/pdf': DOCUMENT_EXTENSIONS['application/pdf'], ...IMAGE_EXTENSIONS };
+const PRESENTATION_EXTENSIONS = {
+  'application/pdf': ['.pdf'],
+  'application/vnd.ms-powerpoint': ['.ppt'],
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'],
+};
 
-/** `mode`: false = PDF/Word, true = PDF/Word plus images, 'scan' = PDF plus images (no Word; signed scans such as the NDA). */
+/** `mode`: false = PDF/Word, true = PDF/Word plus images, 'scan' = PDF plus images (no Word; signed scans such as the NDA), 'presentation' = PowerPoint (.ppt, .pptx) and PDF. */
 const fileFilter = (mode) => (req, file, cb) => {
   const ext = path.extname(file.originalname || '').toLowerCase();
-  const extensions = mode === 'scan' ? SCAN_EXTENSIONS[file.mimetype] : DOCUMENT_EXTENSIONS[file.mimetype] || (mode && IMAGE_EXTENSIONS[file.mimetype]);
+  const extensions = mode === 'scan'
+    ? SCAN_EXTENSIONS[file.mimetype]
+    : mode === 'presentation'
+      ? PRESENTATION_EXTENSIONS[file.mimetype]
+      : DOCUMENT_EXTENSIONS[file.mimetype] || (mode && IMAGE_EXTENSIONS[file.mimetype]);
   if (extensions && extensions.includes(ext)) return cb(null, true);
-  const types = mode === 'scan' ? 'PDF, JPEG, PNG, WebP, and GIF' : mode ? 'PDF, Word, JPEG, PNG, WebP, and GIF' : 'PDF and Word';
+  const types = mode === 'scan'
+    ? 'PDF, JPEG, PNG, WebP, and GIF'
+    : mode === 'presentation'
+      ? 'PowerPoint (.ppt, .pptx) and PDF'
+      : mode
+        ? 'PDF, Word, JPEG, PNG, WebP, and GIF'
+        : 'PDF and Word';
   cb(Object.assign(new Error(`Invalid file type for "${file.fieldname}". Allowed: ${types}.`), { code: 'INVALID_FILE_TYPE' }), false);
 };
 
@@ -62,7 +77,8 @@ const uploadReviewSubmission = fieldsMiddleware([{ name: 'assessment_file', maxC
 // AIHR Result Summary (FR-003.00) uploaded by RPDU with the offline verdict.
 const uploadAihrScoresheet = fieldsMiddleware([{ name: 'scoresheet_file', maxCount: 1 }]);
 const uploadAihrProxyReason = fieldsMiddleware([{ name: 'reason_file', maxCount: 1 }]);
+const uploadAihrPresentation = fieldsMiddleware([{ name: 'presentation_file', maxCount: 1 }], 'presentation');
 // The evaluator's signed Non-Disclosure Undertaking: a PDF or a photo/scan, never an editable Word file.
 const uploadNda = fieldsMiddleware([{ name: 'nda', maxCount: 1 }], 'scan');
 
-module.exports = { uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, uploadAihrProxyReason, uploadNda, MAX_FILE_SIZE };
+module.exports = { uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, uploadAihrProxyReason, uploadAihrPresentation, uploadNda, MAX_FILE_SIZE };

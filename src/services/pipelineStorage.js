@@ -5,6 +5,8 @@ const EXTENSION_FOR_MIME = {
   'application/pdf': '.pdf',
   'application/msword': '.doc',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.ms-powerpoint': '.ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
   'image/jpeg': '.jpg',
   'image/png': '.png',
   'image/webp': '.webp',
@@ -56,7 +58,7 @@ const refreshDocumentUrls = async (db, value) => {
   const origin = new URL(process.env.SUPABASE_URL).origin;
   const signed = new Map();
   const urlFields = new Set([
-    'reason_file_url',
+    'reason_file_url', 'presentation_file_url', 'presentationFileUrl',
     'dataUrl', 'concept_paper_file_url', 'endorsement_file_url', 'college_memo_file_url',
     'manuscriptUrl', 'revisedFileUrl', 'actionSheetFileUrl', 'revisionHistoryFileUrl',
     'assessmentFileUrl', 'actionSheetUrl', 'fileUrl', 'scoresheetFileUrl',

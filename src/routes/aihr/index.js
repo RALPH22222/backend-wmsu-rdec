@@ -1,7 +1,7 @@
 const express = require('express');
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
 const { requireRole } = require('../../middlewares/auth/requireRole');
-const { uploadAihrScoresheet, uploadAihrProxyReason } = require('../../middlewares/upload/pipelineUpload');
+const { uploadAihrScoresheet, uploadAihrProxyReason, uploadAihrPresentation } = require('../../middlewares/upload/pipelineUpload');
 const queries = require('../../services/aihrQueries');
 const actions = require('../../services/aihrActions');
 const attendance = require('../../services/aihrAttendance');
@@ -30,6 +30,12 @@ router.post('/concepts/:id/proxy', requireRole('PROPONENT'), uploadAihrProxyReas
   try {
     if (!uuid.test(req.params.id)) return badId(res);
     res.json({ success: true, data: await proxies.requestProxy(req.db, { conceptId: req.params.id, userId: req.user.id, body: req.body, file: req.files?.reason_file?.[0] }) });
+  } catch (error) { next(error); }
+});
+router.post('/concepts/:id/presentation', requireRole('PROPONENT'), uploadAihrPresentation, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res);
+    res.json({ success: true, data: await refreshDocumentUrls(req.db, await proxies.submitPresentation(req.db, { conceptId: req.params.id, userId: req.user.id, file: req.files?.presentation_file?.[0] })) });
   } catch (error) { next(error); }
 });
 

@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 process.env.SUPABASE_URL = 'https://example.supabase.co';
 const queries = require('../src/services/aihrQueries');
-const { listMyInvitations, requestProxy, decideProxy } = require('../src/services/aihrProxy');
+const { listMyInvitations, requestProxy, submitPresentation, decideProxy } = require('../src/services/aihrProxy');
 const { saveInvitation } = require('../src/services/aihrInvitation');
 const rules = require('../src/services/aihrRules');
 const { localDate } = require('../src/utils/callWindow');
@@ -101,7 +101,103 @@ test('private reason URLs are refreshed from stored paths on authorized response
   const { refreshDocumentUrls } = require('../src/services/pipelineStorage');
   const calls = [];
   const db = { storage: { from(bucket) { return { async createSignedUrl(path, ttl) { calls.push({ bucket, path, ttl }); return { data: { signedUrl: 'https://example.supabase.co/fresh-private-link' } }; } }; } } };
-  const result = await refreshDocumentUrls(db, { proxyRequests: [{ reason_file_url: 'https://example.supabase.co/storage/v1/object/sign/aihr-proxy-reasons/concept/file.pdf?token=expired' }] });
+  const result = await refreshDocumentUrls(db, {
+    proxyRequests: [{ reason_file_url: 'https://example.supabase.co/storage/v1/object/sign/aihr-proxy-reasons/concept/file.pdf?token=expired' }],
+    presentationFileUrl: 'https://example.supabase.co/storage/v1/object/sign/proposals/concepts/concept/aihr-presentation.pptx?token=expired',
+    invitation: { presentation_file_url: 'https://example.supabase.co/storage/v1/object/sign/proposals/concepts/concept/aihr-presentation.pptx?token=expired' },
+  });
   assert.equal(result.proxyRequests[0].reason_file_url, 'https://example.supabase.co/fresh-private-link');
-  assert.deepEqual(calls, [{ bucket: 'aihr-proxy-reasons', path: 'concept/file.pdf', ttl: 3600 }]);
+  assert.equal(result.presentationFileUrl, 'https://example.supabase.co/fresh-private-link');
+  assert.equal(result.invitation.presentation_file_url, 'https://example.supabase.co/fresh-private-link');
+  assert.deepEqual(calls, [
+    { bucket: 'aihr-proxy-reasons', path: 'concept/file.pdf', ttl: 3600 },
+    { bucket: 'proposals', path: 'concepts/concept/aihr-presentation.pptx', ttl: 3600 },
+  ]);
+});
+
+test('presentation submission accepts valid PPTX, PPT, and PDF decks, replaces older files, and cleans up failed updates', async (t) => {
+  let concept = { ...row(), invitation: { ...invitation(), version: 'v1', presentation_file_url: 'https://example.supabase.co/storage/v1/object/sign/proposals/concepts/concept/old.pptx' } };
+  t.mock.method(queries, 'loadAihrConcept', async () => concept);
+  const storage = require('../src/services/pipelineStorage');
+  let uploads = 0;
+  let removed = [];
+  t.mock.method(storage, 'storeConceptFile', async (_, id, kind, file) => {
+    uploads++;
+    assert.equal(id, 'concept');
+    assert.equal(kind, 'aihr-presentation');
+    return `https://example.supabase.co/storage/v1/object/sign/proposals/concepts/concept/new-${uploads}-${file.originalname}`;
+  });
+  t.mock.method(storage, 'removeStoredFiles', async (_, urls) => { removed.push(...urls); });
+
+  const pptx = {
+    originalname: 'deck.pptx',
+    mimetype: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    buffer: Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('pptx-content')]),
+  };
+  const ppt = {
+    originalname: 'legacy.ppt',
+    mimetype: 'application/vnd.ms-powerpoint',
+    buffer: Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.from('ppt-content')]),
+  };
+  const pdf = {
+    originalname: 'slides.pdf',
+    mimetype: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\nslide deck\n%%EOF'),
+  };
+
+  const noDb = { from() { throw new Error('Unexpected write'); } };
+  await assert.rejects(submitPresentation(noDb, { conceptId: 'concept', userId: 'other', file: pptx }), { status: 404 });
+  for (const invalid of [
+    null,
+    { ...pptx, originalname: 'deck.pdf' },
+    { ...pptx, buffer: Buffer.from('not-a-zip') },
+    { ...ppt, buffer: Buffer.from('not-ole2') },
+    { ...pdf, buffer: Buffer.from('not-pdf') },
+    { ...pptx, buffer: Buffer.alloc(16 * 1024 * 1024) },
+  ]) {
+    await assert.rejects(submitPresentation(noDb, { conceptId: 'concept', userId: 'owner', file: invalid }), { status: 400 });
+  }
+  assert.equal(uploads, 0);
+
+  let updated;
+  const filters = [];
+  const q = {
+    update(v) { updated = v; return q; },
+    eq(k, v) { filters.push([k, v]); return q; },
+    select: () => q,
+    maybeSingle: async () => ({ data: updated }),
+  };
+  for (const validFile of [pptx, ppt, pdf]) {
+    const saved = await submitPresentation({ from: () => q }, { conceptId: 'concept', userId: 'owner', file: validFile });
+    assert.equal(saved.presentationFileName, validFile.originalname);
+    assert.equal(saved.presentationFileSize, validFile.buffer.length);
+    assert.match(saved.presentationFileUrl, /proposals\/concepts\/concept/);
+  }
+  assert.equal(uploads, 3);
+  assert.ok(removed.includes('https://example.supabase.co/storage/v1/object/sign/proposals/concepts/concept/old.pptx'));
+  assert.deepEqual(filters.slice(0, 2), [['concept_proposal_id', 'concept'], ['version', 'v1']]);
+
+  removed = [];
+  q.maybeSingle = async () => ({ data: null });
+  await assert.rejects(submitPresentation({ from: () => q }, { conceptId: 'concept', userId: 'owner', file: pptx }), { status: 409 });
+  assert.equal(removed.length, 1);
+  assert.match(removed[0], /new-4-deck\.pptx/);
+
+  const expiredRecipients = [{ status: 'sent', sentAt: '2000-01-01T00:00:00Z', messageId: 'id' }];
+  concept = { ...row(), invitation: { ...invitation(), version: 'v2', recipients: expiredRecipients } };
+  await assert.rejects(submitPresentation(noDb, { conceptId: 'concept', userId: 'owner', file: pptx }), { status: 409 });
+  concept.invitation.proxy_requests = [{ status: 'REJECTED', invitation_round: 1 }];
+  await assert.rejects(submitPresentation(noDb, { conceptId: 'concept', userId: 'owner', file: pptx }), { status: 409 });
+
+  q.maybeSingle = async () => ({ data: updated });
+  concept.invitation.confirmed_at = '2000-01-01T01:00:00Z';
+  await submitPresentation({ from: () => q }, { conceptId: 'concept', userId: 'owner', file: pptx });
+  assert.equal(uploads, 5);
+  concept.invitation.confirmed_at = null;
+  concept.invitation.proxy_requests = [{ status: 'APPROVED', invitation_round: 1 }];
+  await submitPresentation({ from: () => q }, { conceptId: 'concept', userId: 'owner', file: pptx });
+  assert.equal(uploads, 6);
+
+  concept = { ...row(), aihr: { verdict: 'PASS' } };
+  await assert.rejects(submitPresentation(noDb, { conceptId: 'concept', userId: 'owner', file: pptx }), { status: 409 });
 });
