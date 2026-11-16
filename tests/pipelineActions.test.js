@@ -543,7 +543,8 @@ test('publishSummary retry: REVISION_REQUESTED builds the missing Action Sheet f
 
 test('publishSummary: a half-published round (summary published, status still AWAITING_SUMMARY) only finishes the transition', async (t) => {
   withSupabaseUrl(t);
-  const published = { ...draft, outcome: 'APPROVED', published_at: '2026-11-08T00:00:00Z', file_url: 'https://x/storage/v1/object/sign/proposals/p-1/s.docx' };
+  // email_status already recorded: the finishing pass must not mail the proponent a second time.
+  const published = { ...draft, outcome: 'APPROVED', published_at: '2026-11-08T00:00:00Z', email_status: 'SENT', file_url: 'https://x/storage/v1/object/sign/proposals/p-1/s.docx' };
   const db = publishDb(summaryGraph(['APPROVAL', 'APPROVAL', 'APPROVAL'], [published]));
   const result = await actions.publishSummary(db, { proposalId: 'p-1', round: 1, actorId: 'head-1', body: {} });
   assert.equal(result.warning, null);

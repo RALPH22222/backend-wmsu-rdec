@@ -27,7 +27,8 @@ const GRAPH_SELECT = `
     nda_file_url, nda_uploaded_at, nda_checked_at, nda_checked_by, nda_check_outcome, nda_check_note,
     nda_checker:users!technical_reviews_nda_checked_by_fkey(first_name, middle_name, last_name, suffix),
     evaluator:users!technical_reviews_evaluator_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
-    submissions:technical_review_submissions(id, round, checklist, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at)),
+    submissions:technical_review_submissions(id, round, checklist, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at, source, email_message, email_received_at, recorded_by,
+      recorder:users!technical_review_submissions_recorded_by_fkey(first_name, middle_name, last_name, suffix))),
   revisions:proposal_revisions(id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, proponent_notes, submitted_at, anonymity_attested_at, checked_by, checked_at, check_note,
     checker:users!proposal_revisions_checked_by_fkey(first_name, middle_name, last_name, suffix)),
   clearance:technical_clearances(id, issued_at),
@@ -38,6 +39,7 @@ const GRAPH_SELECT = `
   clarifications:revision_clarifications(id, round, author_id, body, created_at,
     author:users!revision_clarifications_author_id_fkey(first_name, middle_name, last_name, suffix)),
   summaries:round_summaries(id, round, outcome, points, remarks, cover_note, file_url, prepared_by, updated_at, published_by, published_at,
+    include_evaluator_messages, include_review_attachments, email_status, emailed_at, email_error,
     publisher:users!round_summaries_published_by_fkey(first_name, middle_name, last_name, suffix)),
   history:detailed_proposal_status_history(id, status, round, note, changed_by, changed_at,
     actor:users!detailed_proposal_status_history_changed_by_fkey(role, first_name, middle_name, last_name, suffix))
@@ -118,9 +120,12 @@ const sortedReviews = (row) => many(row.reviews).slice().sort(byCreated).map((re
 
 const checklistOf = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
 
-const submissionsOf = (review) => many(review.submissions).slice().sort((a, b) => a.round - b.round).map((s) => ({
+// `source` is visible to every role (the evaluator's own view, RPDU); the pasted e-mail, when it arrived and who recorded it are RPDU-only.
+const submissionsOf = (review, forRpdu = false) => many(review.submissions).slice().sort((a, b) => a.round - b.round).map((s) => ({
   round: s.round, checklist: checklistOf(s.checklist), remarks: s.remarks, recommendation: s.recommendation,
   assessmentFileUrl: s.assessment_file_url, actionSheetUrl: s.action_sheet_url, submittedAt: s.submitted_at,
+  source: s.source === 'EMAIL' ? 'EMAIL' : 'PORTAL',
+  ...(forRpdu ? { emailMessage: s.email_message || null, emailReceivedAt: s.email_received_at || null, recordedBy: s.recorded_by ? (fullName(one(s.recorder)) || null) : null } : {}),
 }));
 
 // The checker's name and note are RPDU-only; evaluators and proponents see only that (and when) a revision was cross-checked.
@@ -161,10 +166,30 @@ const recommendationsFor = (row, round) => sortedReviews(row).map((review) => ({
 const summaryRowsOf = (row) => many(row.summaries).slice().sort((a, b) => a.round - b.round);
 
 // RPDU sees drafts and who published; the proponent sees published summaries only, never the publisher; evaluators see none.
+// The round's e-mailed evaluations in blind-label order (the evaluator's identity is never part of this).
+const emailEvaluationsFor = (row, round) => sortedReviews(row).flatMap((review) => many(review.submissions)
+  .filter((s) => Number(s.round) === Number(round) && s.source === 'EMAIL')
+  .map((s) => ({ blindLabel: review.blindLabel, message: s.email_message || '', receivedAt: s.email_received_at || null, fileUrl: s.assessment_file_url, submissionId: s.id })));
+
+// What the proponent may read of the e-mailed evaluations: only what the Head chose to include, and only once published.
+const disclosureOf = (row, s) => {
+  if (!s.published_at) return {};
+  const emailed = emailEvaluationsFor(row, s.round);
+  return {
+    evaluatorMessages: s.include_evaluator_messages ? emailed.filter((e) => e.message).map((e) => ({ blindLabel: e.blindLabel, message: e.message, receivedAt: e.receivedAt })) : [],
+    reviewAttachments: s.include_review_attachments ? emailed.map((e) => ({ blindLabel: e.blindLabel, fileUrl: e.fileUrl })) : [],
+  };
+};
+
 const summariesOf = (row, forRpdu) => summaryRowsOf(row).filter((s) => forRpdu || s.published_at).map((s) => ({
   round: s.round, outcome: s.outcome || null, recommendations: recommendationsFor(row, s.round), points: s.points || {}, remarks: s.remarks || '',
   coverNote: s.cover_note || '', fileUrl: s.file_url || null, publishedAt: s.published_at || null,
-  ...(forRpdu ? { publishedBy: fullName(one(s.publisher)) || null, updatedAt: s.updated_at || null, isPublished: Boolean(s.published_at) } : {}),
+  ...(forRpdu ? {
+    publishedBy: fullName(one(s.publisher)) || null, updatedAt: s.updated_at || null, isPublished: Boolean(s.published_at),
+    includeEvaluatorMessages: Boolean(s.include_evaluator_messages), includeReviewAttachments: Boolean(s.include_review_attachments),
+    hasEmailEvaluations: emailEvaluationsFor(row, s.round).length > 0,
+    emailStatus: s.email_status || null, emailedAt: s.emailed_at || null, emailError: s.email_error || null,
+  } : disclosureOf(row, s)),
 }));
 
 const openRoundFacts = (row) => ({ status: row.status, round: row.current_round, currentRound: row.current_round });
@@ -229,8 +254,9 @@ const contractNotarizedOf = (row) => Boolean(one(row.contract)?.is_notarized);
 
 const toRpduProposal = (row) => {
   const panel = sortedReviews(row).map((review) => {
-    const submissions = submissionsOf(review);
+    const submissions = submissionsOf(review, true);
     return {
+      canRecordEmail: rules.canRecordEmailReview({ proposalStatus: row.status, hasSubmissionThisRound: submissions.some((s) => s.round === row.current_round) }).ok,
       id: review.id, evaluatorId: review.evaluator_id, evaluatorName: fullName(one(review.evaluator)) || 'Evaluator', department: departmentOf(one(review.evaluator)),
       blindLabel: review.blindLabel, status: review.status, assessmentFileUrl: review.assessment_file_url, actionSheetUrl: review.action_sheet_url,
       assignedAt: review.created_at, acceptedAt: review.accepted_at || null, canRemove: rules.canUnassign({ proposalStatus: row.status, submissionCount: submissions.length, invitationIssued: invitationIssuedFor(row, review.id) }).ok, submissions,
@@ -285,6 +311,8 @@ const toRpduProposal = (row) => {
     canSaveSummary,
     canPublishSummary: rules.canPublishSummary({ ...summaryFacts, recommendations: currentRecommendations }).ok,
     computedOutcome: row.status === rules.STATUS.AWAITING_SUMMARY ? rules.resolveRoundOutcome(currentRecommendations) : null,
+    // The routes override this by role; the state-only canPublishSummary above says whether the round allows publishing at all.
+    canApproveOutcome: false,
   };
 };
 
@@ -329,6 +357,8 @@ const toProponentProposal = (row) => {
     .filter((round) => rules.isRoundClosed(row.status, round, row.current_round))
     // A round with a published Evaluation Summary is released through the summary; raw feedback remains only for legacy rounds.
     .filter((round) => !summaryRowsOf(row).some((s) => Number(s.round) === round && s.published_at));
+  // E-mailed evaluations reach the proponent only through a published summary's disclosure choices, never as raw feedback.
+  const portalOnly = (review) => submissionsOf(review).filter((s) => s.source !== 'EMAIL');
   return {
     ...base(row),
     manuscriptVersions: manuscriptVersions(row),
@@ -341,7 +371,7 @@ const toProponentProposal = (row) => {
     revisions: revisionsOf(row),
     feedback: rounds.map((round) => ({
       round,
-      evaluations: reviews.flatMap((review) => submissionsOf(review).filter((s) => s.round === round).map((s) => ({
+      evaluations: reviews.flatMap((review) => portalOnly(review).filter((s) => s.round === round).map((s) => ({
         blindLabel: review.blindLabel, recommendation: s.recommendation, checklist: s.checklist,
         remarks: s.remarks, actionSheetUrl: s.actionSheetUrl, submittedAt: s.submittedAt,
       }))),
@@ -357,5 +387,5 @@ const toProponentProposal = (row) => {
 module.exports = {
   canUpdateAfterAihr,
   GRAPH_SELECT, fullName, technicalReviewReady, loadProposalGraph, listProposalGraphs, listEvaluators, listMyReviewIds, splitConcepts, listMyConcepts,
-  sortedReviews, recommendationsFor, invitationIssuedFor, invitationLetterIdFor, toRpduProposal, toBlindReview, toProponentProposal,
+  sortedReviews, recommendationsFor, emailEvaluationsFor, invitationIssuedFor, invitationLetterIdFor, toRpduProposal, toBlindReview, toProponentProposal,
 };

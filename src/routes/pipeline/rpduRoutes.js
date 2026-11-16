@@ -4,6 +4,7 @@ const { requireRole, requireRpduHead } = require('../../middlewares/auth/require
 const queries = require('../../services/pipelineQueries');
 const actions = require('../../services/pipelineActions');
 const { parseRound } = require('../../services/pipelineRules');
+const { uploadReviewSubmission } = require('../../middlewares/upload/pipelineUpload');
 const { listReceivedExternalFundingRequests, getExternalFundingDocumentUrl } = require('../../services/externalFundingQueries');
 const { saveEvaluatorProfile } = require('../../services/evaluatorProfiles');
 const { refreshDocumentUrls } = require('../../services/pipelineStorage');
@@ -17,8 +18,8 @@ const proposalData = async (req, proposal) => ({
   ...await refreshDocumentUrls(req.db, proposal),
   canCheckRevision: req.role === 'ADMIN' || req.isRpduHead === true,
   canManageReviewers: req.role === 'ADMIN' || req.isRpduHead === true,
-  // Role flag wins over the formatter's state-only canPublishSummary.
-  canPublishSummary: req.role === 'ADMIN' || req.isRpduHead === true,
+  // canPublishSummary stays the formatter's state-only flag (the round allows publishing); canApproveOutcome says whether this caller may.
+  canApproveOutcome: req.role === 'ADMIN' || req.isRpduHead === true,
 });
 
 const externalFundingStaffOnly = [requireAuthWithoutCallWindow, requireRole('RPDU', 'ADMIN')];
@@ -178,9 +179,13 @@ router.put('/proposals/:id/action-sheets/:round', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-const summaryBody = (req) => ({ points: req.body?.points, remarks: req.body?.remarks, coverNote: req.body?.coverNote });
+const summaryBody = (req) => ({
+  points: req.body?.points, remarks: req.body?.remarks, coverNote: req.body?.coverNote,
+  includeEvaluatorMessages: req.body?.includeEvaluatorMessages, includeReviewAttachments: req.body?.includeReviewAttachments,
+});
 
-router.put('/proposals/:id/summaries/:round', requireRpduHead, async (req, res, next) => {
+// Any RPDU staff member or ADMIN prepares (saves) the summary; only the Head or ADMIN approves and sends it (publish, resend).
+router.put('/proposals/:id/summaries/:round', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
     const round = parseRound(req.params.round);
@@ -197,6 +202,26 @@ router.post('/proposals/:id/summaries/:round/publish', requireRpduHead, async (r
     if (!round) return badId(res, 'round');
     const { proposal, warning } = await actions.publishSummary(req.db, { proposalId: req.params.id, round, actorId: req.user.id, body: summaryBody(req) });
     res.json({ success: true, data: await proposalData(req, proposal), warning });
+  } catch (error) { next(error); }
+});
+
+router.post('/proposals/:id/summaries/:round/email', requireRpduHead, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    const round = parseRound(req.params.round);
+    if (!round) return badId(res, 'round');
+    const { proposal, warning } = await actions.resendOutcomeEmail(req.db, { proposalId: req.params.id, round });
+    res.json({ success: true, data: await proposalData(req, proposal), warning });
+  } catch (error) { next(error); }
+});
+
+// RPDU/ADMIN records an evaluation the evaluator sent by e-mail (multipart: assessment_file, optional action_sheet_file).
+router.post('/proposals/:id/reviews/:reviewId/email-submission', uploadReviewSubmission, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    if (!uuid.test(req.params.reviewId)) return badId(res, 'review ID');
+    const proposal = await actions.recordEmailReview(req.db, { proposalId: req.params.id, reviewId: req.params.reviewId, actorId: req.user.id, body: req.body, files: req.files });
+    res.status(201).json({ success: true, data: await proposalData(req, proposal) });
   } catch (error) { next(error); }
 });
 

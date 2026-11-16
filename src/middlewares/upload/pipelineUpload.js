@@ -81,4 +81,4 @@ const uploadAihrPresentation = fieldsMiddleware([{ name: 'presentation_file', ma
 // The evaluator's signed Non-Disclosure Undertaking: a PDF or a photo/scan, never an editable Word file.
 const uploadNda = fieldsMiddleware([{ name: 'nda', maxCount: 1 }], 'scan');
 
-module.exports = { uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, uploadAihrProxyReason, uploadAihrPresentation, uploadNda, MAX_FILE_SIZE };
+module.exports = { fieldsMiddleware, uploadDetailedProposal, uploadExternalFundingRequest, uploadRevision, uploadReviewSubmission, uploadAihrScoresheet, uploadAihrProxyReason, uploadAihrPresentation, uploadNda, MAX_FILE_SIZE };

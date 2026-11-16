@@ -3,7 +3,8 @@
 const nodemailer = require('nodemailer');
 const { emailConfigured } = require('./screeningMail');
 
-const sendNotificationEmail = async ({ recipient, subject, text, html, idempotencyKey }) => {
+/** `attachments` (optional): `[{ filename, content: Buffer }]`; only in-memory content is accepted (file and URL access stay disabled). */
+const sendNotificationEmail = async ({ recipient, subject, text, html, idempotencyKey, attachments }) => {
   if (!emailConfigured()) throw Object.assign(new Error('Email delivery is not configured. Use portal delivery or contact your administrator.'), { status: 503 });
   const port = Number(process.env.SMTP_PORT || 587);
   const secure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : port === 465;
@@ -19,6 +20,7 @@ const sendNotificationEmail = async ({ recipient, subject, text, html, idempoten
       from: process.env.SMTP_FROM_EMAIL,
       to: { name: recipient.name, address: recipient.email },
       subject, text, html,
+      ...(Array.isArray(attachments) && attachments.length ? { attachments: attachments.filter((a) => Buffer.isBuffer(a?.content)).map((a) => ({ filename: a.filename, content: a.content })) } : {}),
       headers: { 'X-WMSU-Dispatch-ID': idempotencyKey },
     });
   } catch (error) {

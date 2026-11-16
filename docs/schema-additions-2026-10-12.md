@@ -340,3 +340,16 @@ end $$;
 `duration_set_by` is declared inline, so the FK is named `detailed_proposals_duration_set_by_fkey`, which `GRAPH_SELECT` embeds.
 
 **Why.** RPDU decides the project period (start date and duration in months) after the technical review. Until now the Professional Service Contract took its dates from the LIB at render time, so they drifted on every read; the stored period makes them stable. All five columns are set together or not at all (the check constraint). No backfill: existing proposals have no period, and the contract gate applies to them too.
+
+
+## 19. Outcome release, e-mail-originated evaluations, revision return, post-approval documents, internal revision history (2026-11-17; `sql/review_outcome_post_approval_revision_log.sql`)
+
+Status: applied 2026-11-17 through the Supabase MCP (migration `review_outcome_post_approval_revision_log`, project `pirqttlfwbdxgudobhzr`). Additive only; the file is safe to re-run.
+
+- `technical_review_submissions`: `source` (`PORTAL` | `EMAIL`, default `PORTAL`), `email_message`, `email_received_at`, `recorded_by` (FK `technical_review_submissions_recorded_by_fkey`). An `EMAIL` row is an evaluation RPDU recorded from an evaluator's e-mail; its `checklist` is `{}`.
+- `round_summaries`: `include_evaluator_messages`, `include_review_attachments` (the Head's choice for e-mail-originated reviews), `email_status` (`SENT` | `FAILED` | `NOT_CONFIGURED`), `emailed_at`, `email_error`.
+- `proposal_revisions`: `returned_by` (FK `proposal_revisions_returned_by_fkey`), `returned_at`, `return_note`, `return_items text[]` (subset of `MANUSCRIPT`, `ACTION_SHEET`, `REVISION_HISTORY`), `corrected_at`.
+- New table `post_approval_documents` (one row per upload of the post-approval Action Sheet or Work Plan; highest `version` per `kind` is current; `status` `SUBMITTED` | `CHECKED` | `RETURNED`). RLS on, no policies.
+- New table `revision_history_entries` (RPDU-internal remarks and manual entries; `ref_key` ties a row to a system event, unique per proposal when not null). RLS on, no policies.
+
+**Why.** The manager's 2026-11-17 tasks: the Head approves and sends each round's outcome to the proponent (with a choice of including an e-mailed review's original message and attachment), the proponent uploads an Action Sheet and a Work Plan after approval, RPDU checks or returns revisions and those documents, and RPDU keeps an internal revision history that is never sent to the proponent.

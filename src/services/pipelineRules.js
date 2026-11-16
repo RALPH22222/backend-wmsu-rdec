@@ -155,6 +155,58 @@ const canSubmitReview = ({ proposalStatus, hasSubmissionThisRound, accepted, nda
   return { ok: true };
 };
 
+// ---- Evaluations received by e-mail: RPDU records what an evaluator sent outside the portal ----
+
+const MAX_EMAIL_MESSAGE = 20000;
+const SUBMISSION_SOURCES = Object.freeze(['PORTAL', 'EMAIL']);
+const EMAIL_CLOCK_TOLERANCE_MS = 5 * 60 * 1000;
+
+/** RPDU may record an e-mailed evaluation while the round is open and the seat has nothing this round. The exchange happened offline,
+ *  so neither portal acceptance nor a verified NDA is required. */
+const canRecordEmailReview = ({ proposalStatus, hasSubmissionThisRound }) => {
+  if (proposalStatus !== STATUS.UNDER_REVIEW) return { ok: false, reason: 'Evaluations can be recorded only while the round is open for review' };
+  if (hasSubmissionThisRound) return { ok: false, reason: 'This evaluator already has an evaluation for this round' };
+  return { ok: true };
+};
+
+/** A date (YYYY-MM-DD) or a date-time, read in Manila time (+08:00) when it carries no zone. Returns an ISO string or null. */
+const parseEmailReceivedAt = (value) => {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return null;
+  let candidate = text;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) candidate = `${text}T00:00:00+08:00`;
+  else if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text)) candidate = `${text.replace(' ', 'T')}+08:00`;
+  else if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(text)) return null;
+  const ms = Date.parse(candidate);
+  return Number.isFinite(ms) && ms > Date.parse('2000-01-01T00:00:00Z') ? new Date(ms).toISOString() : null;
+};
+
+/** The e-mailed evaluation: recommendation, justification (same limits as the portal), the pasted original message (optional),
+ *  when RPDU received it (required, not in the future) and the review attachment (required). The checklist is not encoded. */
+const validateEmailSubmission = ({ recommendation, remarks, emailMessage, emailReceivedAt, hasAssessmentFile } = {}, now = Date.now()) => {
+  const errors = [];
+  if (!RECOMMENDATIONS.includes(recommendation)) errors.push('Choose a recommended action');
+  const text = trimmed(remarks);
+  if (text.length < MIN_JUSTIFICATION || text.length > MAX_JUSTIFICATION) errors.push('Justification must be between 20 and 5000 characters');
+  const message = trimmed(emailMessage);
+  if (message.length > MAX_EMAIL_MESSAGE) errors.push(`The e-mail message must be at most ${MAX_EMAIL_MESSAGE.toLocaleString('en-US')} characters`);
+  const receivedAt = parseEmailReceivedAt(emailReceivedAt);
+  if (!receivedAt) errors.push('Enter when the e-mail was received');
+  else if (Date.parse(receivedAt) > now + EMAIL_CLOCK_TOLERANCE_MS) errors.push('The received date cannot be in the future');
+  if (!hasAssessmentFile) errors.push('Attach the evaluator\'s review attachment');
+  return errors.length === 0
+    ? { ok: true, value: { recommendation, remarks: text, emailMessage: message || null, emailReceivedAt: receivedAt } }
+    : { ok: false, errors };
+};
+
+const asFlag = (value) => value === true || value === 'true';
+
+/** The disclosure choices for a round's e-mailed evaluations; both are forced off when the round has none. */
+const resolveDisclosure = ({ includeEvaluatorMessages, includeReviewAttachments } = {}, { hasEmailEvaluations = false } = {}) => ({
+  includeEvaluatorMessages: hasEmailEvaluations && asFlag(includeEvaluatorMessages),
+  includeReviewAttachments: hasEmailEvaluations && asFlag(includeReviewAttachments),
+});
+
 const canUploadRevision = (status) =>
   status === STATUS.REVISION_REQUESTED ? { ok: true } : { ok: false, reason: 'A revision can only be uploaded while one is requested' };
 
@@ -457,5 +509,6 @@ module.exports = {
   NDA_STATE, NDA_WAIVED_SENTINEL, MAX_NDA_NOTE, ndaStateFor, canUploadNda, canCheckNda, canViewManuscript, validateNdaCheckInput,
   MAX_SUMMARY_REMARKS, MAX_COVER_NOTE, canSaveSummary, canPublishSummary, validateSummaryInput, buildSummarySeed,
   canSetProjectPeriod, validateProjectPeriodInput, hasProjectPeriod,
+  MAX_EMAIL_MESSAGE, SUBMISSION_SOURCES, canRecordEmailReview, parseEmailReceivedAt, validateEmailSubmission, resolveDisclosure,
   APPROVED_BUDGET_MAX, validateApprovedBudgetInput, hasApprovedBudget,
 };

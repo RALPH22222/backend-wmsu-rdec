@@ -206,6 +206,25 @@ const reconcileRound = async (db, proposalId) => {
   return null;
 };
 
+/** Stores the seat's files and inserts its submission row (shared by the portal path and RPDU's e-mailed-evaluation path).
+ *  `extra` adds columns (source, email_message, …). Without an action sheet file the assessment file link fills the NOT NULL
+ *  action_sheet_url, so the gateway and the certificate trigger still see both seat files. A failed insert removes what it stored. */
+const insertSubmission = async (db, { reviewId, round, checklist, remarks, recommendation, assessmentFile, actionSheetFile, extra = {}, duplicateMessage }) => {
+  const assessmentUrl = await storeReviewFile(db, reviewId, round, 'assessment', assessmentFile);
+  let actionSheetUrl = assessmentUrl;
+  if (actionSheetFile) {
+    try { actionSheetUrl = await storeReviewFile(db, reviewId, round, 'action-sheet', actionSheetFile); } catch (error) { await removeStoredFiles(db, [assessmentUrl]); throw error; }
+  }
+  const { error: insertError } = await db.from('technical_review_submissions').insert({
+    technical_review_id: reviewId, round, checklist, remarks, recommendation, assessment_file_url: assessmentUrl, action_sheet_url: actionSheetUrl, ...extra,
+  });
+  if (insertError) {
+    await removeStoredFiles(db, [...new Set([assessmentUrl, actionSheetUrl])]);
+    if (insertError.code === '23505') throw fail(409, duplicateMessage);
+    throw fail(503, `Unable to save the evaluation: ${insertError.message}`);
+  }
+};
+
 const submitReview = async (db, { reviewId, userId, body, files }) => {
   const { data: review, error } = await db.from('technical_reviews').select('id, detailed_proposal_id, evaluator_id').eq('id', reviewId).maybeSingle();
   if (error) throw fail(503, `Unable to read the assignment: ${error.message}`);
@@ -227,23 +246,50 @@ const submitReview = async (db, { reviewId, userId, body, files }) => {
   const gate = rules.canSubmitReview({ proposalStatus: row.status, hasSubmissionThisRound, accepted: Boolean(mine?.accepted_at), ndaVerified });
   if (!gate.ok) throw fail(409, gate.reason);
 
-  const round = row.current_round;
-  const [assessmentUrl, actionSheetUrl] = await Promise.all([
-    storeReviewFile(db, reviewId, round, 'assessment', assessment),
-    storeReviewFile(db, reviewId, round, 'action-sheet', actionSheet),
-  ]);
-  const { error: insertError } = await db.from('technical_review_submissions').insert({
-    technical_review_id: reviewId, round, checklist, remarks: body.remarks.trim(),
-    recommendation: body.recommendation, assessment_file_url: assessmentUrl, action_sheet_url: actionSheetUrl,
+  await insertSubmission(db, {
+    reviewId, round: row.current_round, checklist, remarks: body.remarks.trim(), recommendation: body.recommendation,
+    assessmentFile: assessment, actionSheetFile: actionSheet, duplicateMessage: 'You have already submitted an evaluation for this round',
   });
-  if (insertError) {
-    if (insertError.code === '23505') throw fail(409, 'You have already submitted an evaluation for this round');
-    throw fail(503, `Unable to save the evaluation: ${insertError.message}`);
-  }
   // Sync the seat's file links and, once every seat has submitted, hand the round to RPDU's Evaluation Summary; idempotent, so a retry heals it.
   // roundOutcome stays in the response for the route; RPDU now publishes the outcome, so it is always null here.
   await reconcileRound(db, row.id);
   return { review: queries.toBlindReview(await mustLoad(db, row.id), reviewId), roundOutcome: null };
+};
+
+/** RPDU/ADMIN records an evaluation the evaluator sent by e-mail. Same post-submission path as the portal (reconcileRound), but the seat needs
+ *  neither portal acceptance nor a verified NDA; an unaccepted seat is marked accepted now. The checklist is stored empty ({}). */
+const recordEmailReview = async (db, { proposalId, reviewId, actorId, body, files }) => {
+  let row = await mustLoad(db, proposalId);
+  const seat = (row.reviews || []).find((item) => item.id === reviewId);
+  if (!seat) throw fail(404, 'Assigned review not found.');
+  await reconcileRound(db, row.id);
+  row = await mustLoad(db, row.id);
+  const mine = (row.reviews || []).find((item) => item.id === reviewId);
+
+  const assessment = files?.assessment_file?.[0];
+  const actionSheet = files?.action_sheet_file?.[0];
+  const gate = rules.canRecordEmailReview({ proposalStatus: row.status, hasSubmissionThisRound: (mine?.submissions || []).some((s) => s.round === row.current_round) });
+  if (!gate.ok) throw fail(409, gate.reason);
+  const input = rules.validateEmailSubmission({
+    recommendation: body?.recommendation, remarks: body?.remarks, emailMessage: body?.email_message, emailReceivedAt: body?.email_received_at, hasAssessmentFile: Boolean(assessment),
+  });
+  if (!input.ok) throw fail(400, input.errors.join('. '));
+
+  const round = row.current_round;
+  await insertSubmission(db, {
+    reviewId, round, checklist: {}, remarks: input.value.remarks, recommendation: input.value.recommendation,
+    assessmentFile: assessment, actionSheetFile: actionSheet, duplicateMessage: 'This evaluator already has an evaluation for this round',
+    extra: { source: 'EMAIL', email_message: input.value.emailMessage, email_received_at: input.value.emailReceivedAt, recorded_by: actorId },
+  });
+  if (!mine?.accepted_at) {
+    const now = new Date().toISOString();
+    const { error } = await db.from('technical_reviews').update({ accepted_at: now, updated_at: now }).eq('id', reviewId).is('accepted_at', null).select('id');
+    if (error) console.warn(`Could not mark seat ${reviewId} accepted after an e-mailed evaluation: ${error.message}`);
+  }
+  const label = queries.sortedReviews(row).find((item) => item.id === reviewId)?.blindLabel || 'Evaluator';
+  await appendHistory(db, { proposalId: row.id, status: row.status, round, note: `${label}'s evaluation recorded from e-mail by RPDU`, by: actorId });
+  await reconcileRound(db, row.id);
+  return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
 /** Flow 7.1: the evaluator accepts (with the no-conflict declaration) or declines the invitation for their seat.
@@ -480,7 +526,11 @@ const checkRevision = async (db, { proposalId, revisionId, actorId, checked, not
   const text = typeof note === 'string' ? note.trim() : '';
   if (text.length > 2000) throw fail(400, 'Note must be at most 2,000 characters.');
   const patch = checked ? { checked_by: actorId, checked_at: new Date().toISOString(), check_note: text || null } : { checked_by: null, checked_at: null, check_note: null };
-  await write(db.from('proposal_revisions').update(patch).eq('id', revisionId).select('id'), 'the revision check');
+  // A revision that RPDU returned for correction cannot be cross-checked until the proponent corrects it (or the return is withdrawn).
+  let update = db.from('proposal_revisions').update(patch).eq('id', revisionId);
+  if (checked) update = update.is('returned_at', null);
+  const updated = await write(update.select('id'), 'the revision check');
+  if (checked && (!Array.isArray(updated) || updated.length === 0)) throw fail(409, 'This revision was returned for correction. Wait for the corrected files or withdraw the return first.');
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
@@ -583,6 +633,44 @@ const summaryRowFor = (row, round) => many(row.summaries).find((s) => Number(s.r
 const roundRecommendations = (row, round) => queries.recommendationsFor(row, round);
 const summaryFacts = (row, round) => ({ status: row.status, round, currentRound: row.current_round, published: Boolean(summaryRowFor(row, round)?.published_at) });
 
+/** The disclosure choices as round_summaries columns; both are false unless the round has an e-mailed evaluation. */
+const disclosureColumns = (row, round, body) => {
+  const choice = rules.resolveDisclosure(body, { hasEmailEvaluations: queries.emailEvaluationsFor(row, round).length > 0 });
+  return { include_evaluator_messages: choice.includeEvaluatorMessages, include_review_attachments: choice.includeReviewAttachments };
+};
+
+/** Best-effort e-mail of a published summary to the proponent; records the result on the summary row. Never throws.
+ *  → { status, error, emailedAt } */
+const emailOutcome = async (db, proposalId, round) => {
+  try {
+    const row = await mustLoad(db, proposalId);
+    const summary = summaryRowFor(row, round);
+    if (!summary?.published_at) return { status: 'SKIPPED', error: null, emailedAt: null };
+    return await require('./outcomeEmail').deliverOutcomeEmail(db, {
+      row, summary, emailed: queries.emailEvaluationsFor(row, round), blindCode: rules.blindCodeFor(row), title: one(row.concept)?.title || one(row.external)?.title || 'Untitled proposal',
+    });
+  } catch (error) {
+    console.warn(`[outcome email] proposal ${proposalId} round ${round}: ${error.message}`);
+    return { status: 'FAILED', error: 'Email could not be sent.', emailedAt: null };
+  }
+};
+
+// Only a real failure is a warning; "not configured" is shown by the delivery chip on the summary instead.
+const EMAIL_WARNINGS = {
+  FAILED: 'The outcome was published, but the e-mail to the proponent could not be sent. Use Resend once the problem is fixed.',
+};
+const joinWarnings = (...parts) => parts.filter(Boolean).join(' ') || null;
+
+/** RPDU Head/ADMIN re-sends the outcome e-mail of a published summary (after a failure, or on request). */
+const resendOutcomeEmail = async (db, { proposalId, round }) => {
+  const row = await mustLoad(db, proposalId);
+  const summary = summaryRowFor(row, round);
+  if (!summary?.published_at) throw fail(409, 'Publish the summary before e-mailing the outcome.');
+  const result = await emailOutcome(db, row.id, round);
+  const warning = result.status === 'FAILED' ? 'The e-mail to the proponent could not be sent.' : result.status === 'NOT_CONFIGURED' ? 'E-mail delivery is not configured.' : null;
+  return { proposal: queries.toRpduProposal(await mustLoad(db, row.id)), warning };
+};
+
 /** Saves (creates or replaces) the round's draft summary while the proposal awaits it. The write is conditional on the row still being
  *  unpublished, so a publish that lands between the gate read and this write is never overwritten (409). */
 const saveSummary = async (db, { proposalId, round, actorId, body }) => {
@@ -592,9 +680,10 @@ const saveSummary = async (db, { proposalId, round, actorId, body }) => {
   const input = rules.validateSummaryInput(body || {});
   if (!input.ok) throw fail(400, input.errors.join('. '));
   const { points, remarks, coverNote } = input.value;
-  const rowId = await ensureSummaryRow(db, row, round, input.value, actorId);
+  const disclosure = disclosureColumns(row, round, body);
+  const rowId = await ensureSummaryRow(db, row, round, { ...input.value, disclosure }, actorId);
   const updated = await write(db.from('round_summaries')
-    .update({ points, remarks, cover_note: coverNote, prepared_by: actorId, updated_at: new Date().toISOString() })
+    .update({ points, remarks, cover_note: coverNote, ...disclosure, prepared_by: actorId, updated_at: new Date().toISOString() })
     .eq('id', rowId).is('published_at', null)
     .select('id'), 'the evaluation summary');
   if (!Array.isArray(updated) || updated.length === 0) throw fail(409, 'This summary was already published');
@@ -628,7 +717,7 @@ const ensureSummaryRow = async (db, row, round, value, actorId) => {
   const existing = summaryRowFor(row, round);
   if (existing) return existing.id;
   const { data, error } = await db.from('round_summaries').insert({
-    detailed_proposal_id: row.id, round, points: value.points, remarks: value.remarks, cover_note: value.coverNote,
+    detailed_proposal_id: row.id, round, points: value.points, remarks: value.remarks, cover_note: value.coverNote, ...(value.disclosure || {}),
     prepared_by: actorId, updated_at: new Date().toISOString(),
   }).select('id').single();
   if (!error) return data.id;
@@ -652,7 +741,8 @@ const publishSummary = async (db, { proposalId, round, actorId, body }) => {
     const warning = existing.outcome === rules.STATUS.REVISION_REQUESTED && !sheetExists
       ? await actionSheetAfterPublish(db, row.id, round, actorId, { points: existing.points || {}, otherComments: existing.remarks || '' })
       : null;
-    return { proposal: queries.toRpduProposal(await mustLoad(db, row.id)), warning };
+    const mail = existing.email_status ? null : await emailOutcome(db, row.id, round);
+    return { proposal: queries.toRpduProposal(await mustLoad(db, row.id)), warning: joinWarnings(warning, mail && EMAIL_WARNINGS[mail.status]) };
   }
 
   const recommendations = roundRecommendations(row, round);
@@ -661,6 +751,7 @@ const publishSummary = async (db, { proposalId, round, actorId, body }) => {
   const input = rules.validateSummaryInput(body || {}, { forPublish: true });
   if (!input.ok) throw fail(400, input.errors.join('. '));
   const { points, remarks, coverNote } = input.value;
+  const disclosure = disclosureColumns(row, round, body);
   const outcome = rules.resolveRoundOutcome(recommendations.map((r) => r.recommendation).filter(Boolean));
 
   const { data: publisher } = await db.from('users').select('first_name, middle_name, last_name, suffix').eq('id', actorId).maybeSingle();
@@ -676,10 +767,10 @@ const publishSummary = async (db, { proposalId, round, actorId, body }) => {
 
   let published;
   try {
-    const rowId = await ensureSummaryRow(db, row, round, input.value, actorId);
+    const rowId = await ensureSummaryRow(db, row, round, { ...input.value, disclosure }, actorId);
     const now = new Date().toISOString();
     const { data, error } = await db.from('round_summaries')
-      .update({ points, remarks, cover_note: coverNote, outcome, file_url: fileUrl, published_by: actorId, published_at: now, updated_at: now })
+      .update({ points, remarks, cover_note: coverNote, ...disclosure, email_status: null, emailed_at: null, email_error: null, outcome, file_url: fileUrl, published_by: actorId, published_at: now, updated_at: now })
       .eq('id', rowId).is('published_at', null)
       .select('id');
     if (error) throw fail(503, `Unable to publish the evaluation summary: ${error.message}`);
@@ -698,7 +789,9 @@ const publishSummary = async (db, { proposalId, round, actorId, body }) => {
   const warning = outcome === rules.STATUS.REVISION_REQUESTED
     ? await actionSheetAfterPublish(db, row.id, round, actorId, { points, otherComments: remarks })
     : null;
-  return { proposal: queries.toRpduProposal(await mustLoad(db, row.id)), warning };
+  // The e-mail is best effort: whatever happens, the outcome is already published and applied.
+  const mail = await emailOutcome(db, row.id, round);
+  return { proposal: queries.toRpduProposal(await mustLoad(db, row.id)), warning: joinWarnings(warning, EMAIL_WARNINGS[mail.status]) };
 };
 
 /** Proponent (owner) or RPDU/ADMIN posts a message to the round's clarification thread while a revision is requested. */
@@ -718,5 +811,5 @@ module.exports = {
   updateAfterAihr,
   fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, syncSeatStatuses, reconcileRound, submitReview,
   submitDetailedProposal, uploadRevision, checkRevision, checkAnonymity, setProjectPeriod, applyApprovedBudget, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
-  uploadNda, checkNda, generateActionSheetFiles, saveSummary, publishSummary,
+  uploadNda, checkNda, generateActionSheetFiles, saveSummary, publishSummary, resendOutcomeEmail, recordEmailReview,
 };
