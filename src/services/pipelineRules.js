@@ -425,15 +425,8 @@ const validateProjectPeriodInput = ({ startDate, durationMonths } = {}) => {
 /** A detailed proposal row has a project period once `implementation_start` is set. */
 const hasProjectPeriod = (row) => Boolean(row && row.implementation_start);
 
-// Approved budget: RPDU records concept_proposals.proposed_budget after the technical review, until the LIB is accepted.
+// Approved budget: RPDU records concept_proposals.proposed_budget with the AIHR verdict (aihrActions.logVerdict).
 const APPROVED_BUDGET_MAX = 100000000;
-
-/** RPDU may set the approved budget in the project-period window, unless the line-item budget is accepted. */
-const canSetApprovedBudget = ({ status, budgetAccepted }) => {
-  if (!PROJECT_PERIOD_STATUSES.has(status)) return { ok: false, reason: 'The approved budget is set after the technical review' };
-  if (budgetAccepted) return { ok: false, reason: 'The line-item budget is accepted; the approved budget is locked' };
-  return { ok: true };
-};
 
 /** Amount as a number or a plain numeric string (no thousands separators): positive, at most two decimals, at most APPROVED_BUDGET_MAX. */
 const validateApprovedBudgetInput = ({ amount } = {}) => {
@@ -464,5 +457,5 @@ module.exports = {
   NDA_STATE, NDA_WAIVED_SENTINEL, MAX_NDA_NOTE, ndaStateFor, canUploadNda, canCheckNda, canViewManuscript, validateNdaCheckInput,
   MAX_SUMMARY_REMARKS, MAX_COVER_NOTE, canSaveSummary, canPublishSummary, validateSummaryInput, buildSummarySeed,
   canSetProjectPeriod, validateProjectPeriodInput, hasProjectPeriod,
-  APPROVED_BUDGET_MAX, canSetApprovedBudget, validateApprovedBudgetInput, hasApprovedBudget,
+  APPROVED_BUDGET_MAX, validateApprovedBudgetInput, hasApprovedBudget,
 };

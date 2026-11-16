@@ -2,6 +2,8 @@ const rules = require('./aihrRules');
 const queries = require('./aihrQueries');
 const { storeConceptFile, removeStoredFiles } = require('./pipelineStorage');
 const { dispatchEnBancNotice, retractEnBancNotice } = require('./enBancNotice');
+const { validateApprovedBudgetInput } = require('./pipelineRules');
+const { applyApprovedBudget } = require('./pipelineActions');
 
 const RECALL_WARNING = 'The earlier approval email cannot be recalled; the portal copy was withdrawn and retained in staff history.';
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
@@ -23,6 +25,14 @@ const logVerdict = async (db, { conceptId, actorId, body, file }) => {
   const input = rules.validateVerdictInput({ verdict: body?.verdict, fundingClassification: body?.fundingClassification, score: body?.score, presentedOn: body?.presentedOn, remarks: body?.remarks, hasFile: Boolean(file) || Boolean(existing) });
   if (!input.ok) throw fail(400, input.errors[0], { errors: input.errors });
   if (body.presentedOn !== facts.invitation.event_date) throw fail(400, 'The presentation date must match the sent AIHR invitation.');
+  // The approved budget (the proponent's LIB ceiling) is required unless the verdict is FAIL, and ignored for FAIL.
+  let approvedBudget = null;
+  if (body.verdict !== 'FAIL') {
+    if (body.approvedBudget == null || String(body.approvedBudget).trim() === '') throw fail(400, 'Enter the approved budget');
+    const budget = validateApprovedBudgetInput({ amount: body.approvedBudget });
+    if (!budget.ok) throw fail(400, budget.errors[0], { errors: budget.errors });
+    approvedBudget = budget.value.amount;
+  }
   const scoresheetUrl = file ? await storeConceptFile(db, row.id, 'aihr-scoresheet', file) : existing.scoresheet_file_url;
   const { error } = await db.rpc('rpdu_record_aihr_verdict', {
     concept_id: row.id,
@@ -37,6 +47,13 @@ const logVerdict = async (db, { conceptId, actorId, body, file }) => {
   if (error) {
     if (file) await removeStoredFiles(db, [scoresheetUrl]);
     throw fail(error.code === '42501' ? 403 : ['23505', '23514', '40P01'].includes(error.code) ? 409 : 503, `Unable to save the AIHR verdict: ${error.message}`);
+  }
+  if (approvedBudget !== null) {
+    try {
+      await applyApprovedBudget(db, { conceptId: row.id, previousAmount: row.proposed_budget, amount: approvedBudget, detailedRow: one(row.detail), actorId });
+    } catch (error) {
+      throw fail(error.status || 503, `The verdict was saved, but the approved budget was not: ${error.message}`);
+    }
   }
   let warning = input.warning;
   if (existing?.verdict === 'PASS' && (body.verdict !== existing.verdict || (body.remarks || '').trim() !== existing.remarks || dateOrNull(body.presentedOn) !== existing.presented_on)) warning = [warning, 'The earlier portal notice was superseded. A previously sent email cannot be recalled.'].filter(Boolean).join(' ');

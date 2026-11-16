@@ -14,8 +14,10 @@ test('AIHR verdict saves its institutional or outsource route in one RPC', async
     en_banc: null, proponent: { id: 'owner', first_name: 'Ana', last_name: 'Reyes' }, letters: [],
   };
   t.mock.method(queries, 'loadAihrConcept', async () => row);
-  const db = { async rpc(name, args) { stored.push([name, args]); return { error: null }; } };
-  await logVerdict(db, { conceptId: 'concept', actorId: 'staff', body: { verdict: 'CONDITIONALLY_APPROVED', fundingClassification: 'OUTSOURCE', presentedOn: '2000-01-01', score: '', remarks: '' }, file: null });
+  // The approved budget is written to the concept (and noted on the detailed proposal) after the RPC.
+  const chain = { update: () => chain, insert: () => chain, eq: () => chain, select: () => chain, single: async () => ({ data: { id: 'h' }, error: null }), then: (resolve) => resolve({ data: [{ id: 'concept' }], error: null }) };
+  const db = { async rpc(name, args) { stored.push([name, args]); return { error: null }; }, from: () => chain };
+  await logVerdict(db, { conceptId: 'concept', actorId: 'staff', body: { verdict: 'CONDITIONALLY_APPROVED', fundingClassification: 'OUTSOURCE', presentedOn: '2000-01-01', score: '', remarks: '', approvedBudget: '300000' }, file: null });
   assert.equal(stored[0][0], 'rpdu_record_aihr_verdict');
   assert.equal(stored[0][1].funding_classification_value, 'OUTSOURCE');
   assert.equal(stored[0][1].verdict_value, 'CONDITIONALLY_APPROVED');

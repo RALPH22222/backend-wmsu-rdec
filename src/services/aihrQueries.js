@@ -21,7 +21,7 @@ const CONCEPT_SELECT = `
     logger:users!aihr_results_logged_by_fkey(first_name, middle_name, last_name, suffix)),
   en_banc:en_banc_decisions(id, outcome, note, deliberated_on, decided_by, decided_at,
     decider:users!en_banc_decisions_decided_by_fkey(first_name, middle_name, last_name, suffix)),
-  detail:detailed_proposals(id, technical_started_at, status, funding_classification, detailed_file_url, submitted_at, reviews:technical_reviews(id)),
+  detail:detailed_proposals(id, technical_started_at, status, current_round, funding_classification, detailed_file_url, submitted_at, reviews:technical_reviews(id)),
   letters:official_letters(id, template_code, recipient_id, issued_at, superseded_at, dispatch:template_variables->dispatch)
 `;
 
