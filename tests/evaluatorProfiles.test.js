@@ -58,8 +58,8 @@ test('directory adds reviewer tags and qualifications without losing untagged ac
   const f = fixture();
   const people = await listEvaluators(f.db);
   assert.equal(people.length, 2, 'Only evaluator accounts belong in this directory');
-  assert.deepEqual(people[0], { id: evaluatorId, name: 'Ana Cruz', email: 'ana@example.org', department: 'Engineering', activeLoad: 1, ...input });
-  assert.deepEqual(people[1], { id: untaggedId, name: 'Ben Uy', email: 'ben@example.org', department: 'Science', activeLoad: 1, disciplines: [], highestDegree: '', qualifications: '' });
+  assert.deepEqual(people[0], { id: evaluatorId, name: 'Ana Cruz', email: 'ana@example.org', department: 'Engineering', activeLoad: 1, totalProposals: 2, ...input });
+  assert.deepEqual(people[1], { id: untaggedId, name: 'Ben Uy', email: 'ben@example.org', department: 'Science', activeLoad: 1, totalProposals: 1, disciplines: [], highestDegree: '', qualifications: '' });
   assert.deepEqual(f.writes, []);
 });
 

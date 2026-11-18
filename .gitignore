@@ -19,4 +19,5 @@
 !/sql/budget_allocations_updated_at.sql
 !/sql/navbar_notification_reads.sql
 !/sql/aihr_presentation_submission.sql
+!/sql/temporary_evaluators.sql
 !/sql/review_outcome_post_approval_revision_log.sql

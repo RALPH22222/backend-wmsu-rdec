@@ -14,7 +14,7 @@ const getProfile = async (req, res, next) => {
     // Fetch user profile from public.users with joined department
     let { data: profile, error } = await client
       .from('users')
-      .select('id, first_name, middle_name, last_name, suffix, email, contact_number, department_id, sex, role, is_rpdu_head, created_at, is_eligible_to_submit, departments:department_id(id, name)')
+      .select('id, first_name, middle_name, last_name, suffix, email, contact_number, department_id, sex, role, is_rpdu_head, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at, created_at, is_eligible_to_submit, departments:department_id(id, name)')
       .eq('id', userId)
       .maybeSingle();
 

@@ -53,10 +53,11 @@ const createAuthMiddleware = ({ enforceCallWindow = true } = {}) => async (req, 
     if (enforceCallWindow) {
       req.portalAccess = await getPortalAccess(supabase.admin || req.scopedSupabase, user.id);
       if (!req.portalAccess.allowed) {
+        const closedEvaluator = req.portalAccess.role === 'EVALUATOR';
         return res.status(403).json({
           success: false,
-          code: 'CALL_WINDOW_ACCESS_DENIED',
-          message: 'Sign-in is available to eligible proponents during an open call, or to proponents with an existing submission in a closed window.',
+          code: closedEvaluator ? 'EVALUATOR_ACCOUNT_CLOSED' : 'CALL_WINDOW_ACCESS_DENIED',
+          message: req.portalAccess.reason || 'Sign-in is available to eligible proponents during an open call, or to proponents with an existing submission in a closed window.',
         });
       }
     }

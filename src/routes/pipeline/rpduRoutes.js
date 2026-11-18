@@ -7,7 +7,25 @@ const { parseRound } = require('../../services/pipelineRules');
 const { uploadReviewSubmission } = require('../../middlewares/upload/pipelineUpload');
 const { listReceivedExternalFundingRequests, getExternalFundingDocumentUrl } = require('../../services/externalFundingQueries');
 const { saveEvaluatorProfile } = require('../../services/evaluatorProfiles');
+const temporaryEvaluators = require('../../services/temporaryEvaluators');
+const { createRateLimiter } = require('../../middlewares/rateLimit/createRateLimiter');
 const { refreshDocumentUrls } = require('../../services/pipelineStorage');
+
+const temporaryEvaluatorCreateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: 'Too many temporary evaluator creation attempts. Please wait a few minutes before trying again.',
+});
+const temporaryEvaluatorInviteLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: 'Too many evaluator email invitation requests. Please wait a few minutes before trying again.',
+});
+const temporaryEvaluatorReopenLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: 'Too many account reopen requests. Please wait a few minutes before trying again.',
+});
 const { saveFundingClassification } = require('../../services/fundingClassification');
 const outsourced = require('../../services/outsourcedProjects');
 
@@ -85,13 +103,57 @@ router.put('/proposals/:id/funding-classification', async (req, res, next) => {
 });
 
 router.get('/evaluators', async (req, res, next) => {
-  try { res.json({ success: true, data: await queries.listEvaluators(req.db) }); } catch (error) { next(error); }
+  try {
+    const includeTempCredentials = req.role === 'ADMIN' || req.isRpduHead === true;
+    res.json({ success: true, data: await queries.listEvaluators(req.db, { includeTempCredentials }) });
+  } catch (error) { next(error); }
 });
 
 router.put('/evaluators/:id/profile', async (req, res, next) => {
   try {
     const profile = await saveEvaluatorProfile(req.db, req.params.id, req.body);
     res.json({ success: true, data: profile });
+  } catch (error) { next(error); }
+});
+
+router.post('/evaluators/temporary', requireRpduHead, temporaryEvaluatorCreateLimiter, async (req, res, next) => {
+  try {
+    const created = await temporaryEvaluators.createTemporaryEvaluator(req.db, { body: req.body });
+    res.status(201).json({ success: true, data: created });
+  } catch (error) { next(error); }
+});
+
+router.get('/evaluators/temporary/invitations', requireRpduHead, async (req, res, next) => {
+  try {
+    const invitations = await temporaryEvaluators.listPendingTemporaryEvaluatorInvitations(req.db);
+    res.json({ success: true, data: invitations });
+  } catch (error) { next(error); }
+});
+
+router.post('/evaluators/temporary/invitations', requireRpduHead, temporaryEvaluatorInviteLimiter, async (req, res, next) => {
+  try {
+    const sent = await temporaryEvaluators.sendTemporaryEvaluatorInvitation(req.db, {
+      body: req.body,
+      actorId: req.user.id,
+      origin: req.headers.origin,
+    });
+    res.status(201).json({ success: true, data: sent });
+  } catch (error) { next(error); }
+});
+
+router.delete('/evaluators/temporary/invitations/:id', requireRpduHead, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'invitation ID');
+    const cancelled = await temporaryEvaluators.revokeTemporaryEvaluatorInvitation(req.db, req.params.id);
+    res.json({ success: true, data: cancelled });
+  } catch (error) { next(error); }
+});
+
+router.post('/evaluators/:id/reopen', requireRpduHead, temporaryEvaluatorReopenLimiter, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'evaluator ID');
+    const reopened = await temporaryEvaluators.reopenTemporaryEvaluator(req.db, req.params.id);
+    res.json({ success: true, data: reopened });
   } catch (error) { next(error); }
 });
 

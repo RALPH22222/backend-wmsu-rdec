@@ -2,6 +2,7 @@ const rules = require('./pipelineRules');
 const aihrRules = require('./aihrRules');
 const queries = require('./pipelineQueries');
 const { storeReviewFile, storeProposalFile, removeStoredFiles } = require('./pipelineStorage');
+const { temporaryAccountState, activateForProposalAssignment, syncAfterEvaluationChange } = require('./temporaryEvaluators');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -44,9 +45,14 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
   if (!queries.technicalReviewReady(row)) throw fail(409, 'AIHR clearance and any required en banc approval are needed before technical review.');
   if (!row.funding_classification) throw fail(409, 'Set the proposal funding classification before assigning evaluators.');
   if (row.funding_classification !== 'INSTITUTIONAL') throw fail(409, 'Outsourced proposals do not enter technical review.');
-  const { data: candidate, error } = await db.from('users').select('id, role, department_id').eq('id', evaluatorId).maybeSingle();
+  const { data: candidate, error } = await db.from('users')
+    .select('id, role, department_id, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at')
+    .eq('id', evaluatorId).maybeSingle();
   if (error) throw fail(503, `Unable to read the evaluator: ${error.message}`);
   if (!candidate) throw fail(404, 'Evaluator not found.');
+  if (candidate.is_temporary_evaluator && temporaryAccountState(candidate).status === 'CLOSED') {
+    throw fail(409, 'This temporary evaluator account is closed. Reopen the account before assigning a proposal.');
+  }
 
   const proponent = Array.isArray(row.proponent) ? row.proponent[0] : row.proponent;
   const check = rules.canAssignEvaluator({
@@ -77,6 +83,7 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
   const fresh = await mustLoad(db, row.id);
   const next = rules.statusAfterAssignment(fresh.status, count || 0);
   if (next !== fresh.status) await setStatus(db, fresh, next, { note: 'Panel complete — review opened', by: actorId });
+  if (candidate.is_temporary_evaluator) await activateForProposalAssignment(db, candidate.id);
 
   return { proposal: queries.toRpduProposal(await mustLoad(db, row.id)), warning: check.warning };
 };
@@ -144,6 +151,7 @@ const unassignEvaluator = async (db, { reviewId, actorId }) => {
 
   await deleteSeat(db, { reviewId });
   await settlePanelAfterRemoval(db, { row, actorId, note: 'Evaluator removed — panel incomplete' });
+  await syncAfterEvaluationChange(db, review.evaluator_id);
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
@@ -253,6 +261,7 @@ const submitReview = async (db, { reviewId, userId, body, files }) => {
   // Sync the seat's file links and, once every seat has submitted, hand the round to RPDU's Evaluation Summary; idempotent, so a retry heals it.
   // roundOutcome stays in the response for the route; RPDU now publishes the outcome, so it is always null here.
   await reconcileRound(db, row.id);
+  await syncAfterEvaluationChange(db, userId);
   return { review: queries.toBlindReview(await mustLoad(db, row.id), reviewId), roundOutcome: null };
 };
 
@@ -289,6 +298,7 @@ const recordEmailReview = async (db, { proposalId, reviewId, actorId, body, file
   const label = queries.sortedReviews(row).find((item) => item.id === reviewId)?.blindLabel || 'Evaluator';
   await appendHistory(db, { proposalId: row.id, status: row.status, round, note: `${label}'s evaluation recorded from e-mail by RPDU`, by: actorId });
   await reconcileRound(db, row.id);
+  if (mine?.evaluator_id) await syncAfterEvaluationChange(db, mine.evaluator_id);
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
@@ -332,6 +342,7 @@ const respondToInvitation = async (db, { reviewId, userId, body }) => {
   // The seat is gone, so the decline stands even if settling fails; the settle is idempotent and a later assign/unassign heals it.
   // The proponent-visible history note names neither the evaluator nor the reason (decision 5).
   await settlePanelAfterRemoval(db, { row, actorId: userId, note: 'Evaluator declined the invitation — panel incomplete' });
+  await syncAfterEvaluationChange(db, userId);
   return { accepted: false };
 };
 

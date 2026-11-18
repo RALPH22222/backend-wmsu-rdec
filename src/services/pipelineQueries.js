@@ -2,6 +2,7 @@ const rules = require('./pipelineRules');
 const aihrRules = require('./aihrRules');
 const { CODES } = require('./letterTemplates');
 const { listEvaluatorProfiles, toEvaluatorProfile } = require('./evaluatorProfiles');
+const { temporaryAccountState } = require('./temporaryEvaluators');
 const { assessmentFormFor, canSetFundingClassification } = require('./fundingClassification');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -62,21 +63,39 @@ const listProposalGraphs = async (db, { ids, proponentId } = {}) => {
   return (await run(query, 'proposals')) || [];
 };
 
-const listEvaluators = async (db) => {
+const listEvaluators = async (db, { includeTempCredentials = false } = {}) => {
+  const userColumns = includeTempCredentials
+    ? 'id, first_name, middle_name, last_name, suffix, email, college_department, created_at, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at, evaluator_temp_password, departments:department_id(name)'
+    : 'id, first_name, middle_name, last_name, suffix, email, college_department, created_at, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at, departments:department_id(name)';
   const [people, reviews, profiles] = await Promise.all([
-    run(db.from('users').select('id, first_name, middle_name, last_name, suffix, email, college_department, departments:department_id(name)').eq('role', 'EVALUATOR').order('last_name'), 'evaluators'),
+    run(db.from('users').select(userColumns).eq('role', 'EVALUATOR').order('last_name'), 'evaluators'),
     run(db.from('technical_reviews').select('evaluator_id, proposal:detailed_proposals!technical_reviews_detailed_proposal_id_fkey(status)'), 'evaluator load'),
     listEvaluatorProfiles(db),
   ]);
   const load = new Map();
+  const totals = new Map();
   for (const review of reviews || []) {
+    totals.set(review.evaluator_id, (totals.get(review.evaluator_id) || 0) + 1);
     if (!rules.isClosed(one(review.proposal)?.status)) load.set(review.evaluator_id, (load.get(review.evaluator_id) || 0) + 1);
   }
   const byEvaluator = new Map(profiles.map((profile) => [profile.user_id, profile]));
-  return (people || []).map((person) => ({
-    id: person.id, name: fullName(person), email: person.email, department: departmentOf(person), activeLoad: load.get(person.id) || 0,
-    ...toEvaluatorProfile(byEvaluator.get(person.id)),
-  }));
+  return (people || []).map((person) => {
+    const temp = person.is_temporary_evaluator ? temporaryAccountState(person) : null;
+    return {
+      id: person.id, name: fullName(person), email: person.email, department: departmentOf(person),
+      activeLoad: load.get(person.id) || 0,
+      totalProposals: totals.get(person.id) || 0,
+      ...(person.created_at ? { createdAt: person.created_at } : {}),
+      ...toEvaluatorProfile(byEvaluator.get(person.id)),
+      ...(temp ? {
+        isTemporary: true,
+        accountStatus: temp.status,
+        closesAt: temp.closesAt,
+        reopenedAt: temp.reopenedAt,
+        ...(includeTempCredentials && person.evaluator_temp_password ? { temporaryPassword: person.evaluator_temp_password } : {}),
+      } : {}),
+    };
+  });
 };
 
 const listMyReviewIds = async (db, userId) =>
