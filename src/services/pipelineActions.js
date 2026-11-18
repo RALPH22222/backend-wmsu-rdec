@@ -3,6 +3,7 @@ const aihrRules = require('./aihrRules');
 const queries = require('./pipelineQueries');
 const { storeReviewFile, storeProposalFile, removeStoredFiles } = require('./pipelineStorage');
 const { temporaryAccountState, activateForProposalAssignment, syncAfterEvaluationChange } = require('./temporaryEvaluators');
+const { sendEvaluatorAssignmentEmail } = require('./evaluatorAssignmentEmail');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -40,13 +41,13 @@ const mustLoad = async (db, proposalId) => {
 
 // ---- RPDU / Admin ---------------------------------------------------------
 
-const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
+const assignEvaluator = async (db, { proposalId, evaluatorId, actorId, origin }, deps) => {
   const row = await mustLoad(db, proposalId);
   if (!queries.technicalReviewReady(row)) throw fail(409, 'AIHR clearance and any required en banc approval are needed before technical review.');
   if (!row.funding_classification) throw fail(409, 'Set the proposal funding classification before assigning evaluators.');
   if (row.funding_classification !== 'INSTITUTIONAL') throw fail(409, 'Outsourced proposals do not enter technical review.');
   const { data: candidate, error } = await db.from('users')
-    .select('id, role, department_id, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at')
+    .select('id, role, department_id, email, first_name, middle_name, last_name, suffix, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at')
     .eq('id', evaluatorId).maybeSingle();
   if (error) throw fail(503, `Unable to read the evaluator: ${error.message}`);
   if (!candidate) throw fail(404, 'Evaluator not found.');
@@ -85,7 +86,17 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId }) => {
   if (next !== fresh.status) await setStatus(db, fresh, next, { note: 'Panel complete — review opened', by: actorId });
   if (candidate.is_temporary_evaluator) await activateForProposalAssignment(db, candidate.id);
 
-  return { proposal: queries.toRpduProposal(await mustLoad(db, row.id)), warning: check.warning };
+  const finalRow = await mustLoad(db, row.id);
+  const blind = queries.toBlindReview(finalRow, inserted.id);
+  const mailResult = await (deps?.sendEvaluatorAssignmentEmail || sendEvaluatorAssignmentEmail)({
+    reviewId: inserted.id,
+    code: blind?.code || rules.blindCodeFor(finalRow),
+    title: blind?.title || 'Research proposal',
+    candidate,
+    origin,
+  });
+  const warnings = [check.warning, mailResult?.warning].filter(Boolean);
+  return { proposal: queries.toRpduProposal(finalRow), warning: warnings.length ? warnings.join(' ') : null };
 };
 
 /** After an evaluator's compare-and-set matched zero rows: the seat is gone (RPDU removed it) → 404, otherwise they already responded → 409.

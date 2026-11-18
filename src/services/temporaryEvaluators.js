@@ -629,6 +629,7 @@ module.exports = {
   CLOSE_DELAY_MS,
   EMAIL_INVITE_TTL_MS,
   CLOSED_ACCOUNT_MESSAGE,
+  portalUrl,
   temporaryAccountState,
   isTemporaryEvaluatorClosed,
   validateTemporaryEvaluatorInput,

@@ -170,7 +170,7 @@ router.post('/proposals/:id/reviews', requireRpduHead, async (req, res, next) =>
     const evaluatorId = req.body?.evaluatorId;
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
     if (typeof evaluatorId !== 'string' || !uuid.test(evaluatorId)) return badId(res, 'evaluator ID');
-    const result = await actions.assignEvaluator(req.db, { proposalId: req.params.id, evaluatorId, actorId: req.user.id });
+    const result = await actions.assignEvaluator(req.db, { proposalId: req.params.id, evaluatorId, actorId: req.user.id, origin: req.headers.origin });
     res.status(201).json({ success: true, data: await proposalData(req, result.proposal), warning: result.warning || null });
   } catch (error) { next(error); }
 });
