@@ -13,7 +13,16 @@ const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
 const OUTCOME_LABELS = Object.freeze({
   APPROVED: 'Approved', REJECTED: 'Rejected', REVISION_REQUESTED: 'Revision requested', FORWARDED_TO_REO: 'Forwarded to the REO',
 });
-const KIND_LABELS = Object.freeze({ ACTION_SHEET: 'Post-approval Action Sheet', WORK_PLAN: 'Post-approval Work Plan' });
+const KIND_LABELS = Object.freeze({
+  ACTION_SHEET: 'Post-approval Action Sheet',
+  WORK_PLAN: 'Post-approval Work Plan',
+  TECHNICAL_CERTIFICATE: 'Post-approval Certificate of Technical Review',
+});
+const KIND_SHORT = Object.freeze({
+  ACTION_SHEET: 'Action Sheet',
+  WORK_PLAN: 'Work Plan',
+  TECHNICAL_CERTIFICATE: 'Technical Certificate',
+});
 const STAGE_LABELS = Object.freeze({ AIHR: 'Manuscript updated after AIHR' });
 
 const dateOnly = (iso) => {
@@ -81,7 +90,7 @@ const buildSystemEntries = ({ proposal, versions = [], revisions = [], postDocs 
     if (uploader) details.push(`Uploaded by ${uploader}`);
     entries.push({
       refKey: `post-approval:${doc.id}`, kind: 'POST_APPROVAL', at: doc.uploaded_at || null,
-      defaultLabel: `${doc.kind === 'WORK_PLAN' ? 'Work Plan' : 'Action Sheet'} v${doc.version}`,
+      defaultLabel: `${KIND_SHORT[doc.kind] || 'Post-approval'} v${doc.version}`,
       title: `${KIND_LABELS[doc.kind] || 'Post-approval document'} · v${doc.version}`, details,
       files: fileList([KIND_LABELS[doc.kind] || 'Document', doc.file_url]),
     });

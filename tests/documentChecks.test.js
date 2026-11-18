@@ -68,3 +68,149 @@ test('currentVersionOf and summarize', () => {
   assert.equal(rules.currentVersionOf(docs, 'NONE'), 0);
   assert.deepEqual(rules.summarize({ revisions: [{ state: 'SUBMITTED' }, { state: 'CHECKED' }], current: [{ status: 'RETURNED' }, { status: 'SUBMITTED' }] }), { pending: 2, returned: 1, checked: 1 });
 });
+
+const checks = require('../src/services/documentChecks');
+
+test('TECHNICAL_CERTIFICATE undo is blocked once forwarded to REO or a Line-Item Budget exists', () => {
+  const cert = { id: 'c1', kind: 'TECHNICAL_CERTIFICATE', version: 1, status: 'CHECKED' };
+  assert.equal(rules.canCheckPostApproval({ status: 'APPROVED', document: cert, currentVersion: 1, outcome: 'SUBMITTED' }).ok, true);
+  assert.equal(rules.canCheckPostApproval({ status: 'FORWARDED_TO_REO', document: cert, currentVersion: 1, outcome: 'SUBMITTED' }).ok, false);
+  assert.equal(rules.canCheckPostApproval({ status: 'APPROVED', document: cert, currentVersion: 1, outcome: 'SUBMITTED', hasBudget: true }).ok, false);
+});
+
+const stubDb = (state) => ({
+  from(table) {
+    const query = {
+      _filters: {},
+      _op: 'select',
+      _patch: null,
+      select() { return query; },
+      order() { return Promise.resolve({ data: table === 'proposal_revisions' ? [] : table === 'post_approval_documents' ? state.docs : [], error: null }); },
+      limit() { return Promise.resolve({ data: table === 'budget_allocations' && state.hasBudget ? [{ id: 'b1' }] : [], error: null }); },
+      in() { return Promise.resolve({ data: [{ id: 'staff-1', first_name: 'Ana', last_name: 'Cruz' }], error: null }); },
+      eq(col, val) { query._filters[col] = val; return query; },
+      maybeSingle() {
+        if (table === 'detailed_proposals') return Promise.resolve({ data: state.proposal, error: null });
+        if (table === 'official_letters') return Promise.resolve({ data: state.legacyLetter || null, error: null });
+        return Promise.resolve({ data: null, error: null });
+      },
+      update(patch) {
+        query._op = 'update';
+        query._patch = patch;
+        return {
+          eq(col, val) {
+            query._filters[col] = val;
+            return this;
+          },
+          select() {
+            if (table === 'technical_clearances') {
+              state.clearance = { ...(state.clearance || {}), ...query._patch };
+              return Promise.resolve({ data: [{ id: 'tc-1' }], error: null });
+            }
+            const target = state.docs.find((d) => d.id === query._filters.id
+              && (!query._filters.status || d.status === query._filters.status));
+            if (!target) return Promise.resolve({ data: [], error: null });
+            Object.assign(target, query._patch);
+            return Promise.resolve({ data: [{ id: target.id }], error: null });
+          },
+        };
+      },
+      upsert(row) {
+        if (table === 'technical_clearances' && state.failClearance) {
+          return { select: () => Promise.resolve({ data: null, error: { message: 'clearance down' } }) };
+        }
+        if (table === 'technical_clearances') state.clearance = row;
+        return { select: () => Promise.resolve({ data: [{ id: 'tc-1' }], error: null }) };
+      },
+      delete() {
+        return {
+          eq() { return this; },
+          select() {
+            state.clearance = null;
+            return Promise.resolve({ data: [{ id: 'tc-1' }], error: null });
+          },
+        };
+      },
+      insert(row) {
+        if (table === 'detailed_proposal_status_history') state.history.push(row);
+        return { select: () => ({ single: () => Promise.resolve({ data: { id: 'h-1' }, error: null }) }) };
+      },
+    };
+    return query;
+  },
+});
+
+test('approving an uploaded TECHNICAL_CERTIFICATE records technical_clearances, return leaves it empty, undo removes it', async () => {
+  const state = {
+    proposal: { id: 'dp-1', concept_proposal_id: 'cp-1', proponent_id: 'p-1', status: 'APPROVED', current_round: 1, detailed_file_url: 'https://x/m.pdf' },
+    docs: [{ id: 'doc-1', detailed_proposal_id: 'dp-1', kind: 'TECHNICAL_CERTIFICATE', version: 1, file_url: 'https://x/cert-v1.pdf', uploaded_by: 'p-1', uploaded_at: '2026-11-18T00:00:00Z', status: 'SUBMITTED', checked_by: null, checked_at: null, check_note: null }],
+    clearance: null,
+    hasBudget: false,
+    history: [],
+  };
+  const db = stubDb(state);
+
+  await checks.checkPostApprovalDocument(db, { proposalId: 'dp-1', documentId: 'doc-1', actorId: 'staff-1', outcome: 'RETURNED', note: 'Missing RPDU Head signature' });
+  assert.equal(state.clearance, null);
+  assert.equal(state.docs[0].status, 'RETURNED');
+
+  await checks.checkPostApprovalDocument(db, { proposalId: 'dp-1', documentId: 'doc-1', actorId: 'staff-1', outcome: 'SUBMITTED', note: '' });
+  assert.equal(state.docs[0].status, 'SUBMITTED');
+
+  const payload = await checks.checkPostApprovalDocument(db, { proposalId: 'dp-1', documentId: 'doc-1', actorId: 'staff-1', outcome: 'CHECKED', note: '' });
+  assert.equal(state.docs[0].status, 'CHECKED');
+  assert.equal(state.clearance.clearance_file_url, 'https://x/cert-v1.pdf');
+  assert.equal(state.clearance.issued_by, 'staff-1');
+  const certGroup = payload.postApproval.find((g) => g.kind === 'TECHNICAL_CERTIFICATE');
+  assert.equal(certGroup.current.canUndo, true);
+
+  await checks.checkPostApprovalDocument(db, { proposalId: 'dp-1', documentId: 'doc-1', actorId: 'staff-1', outcome: 'SUBMITTED', note: '' });
+  assert.equal(state.docs[0].status, 'SUBMITTED');
+  assert.equal(state.clearance, null);
+});
+
+test('clearance sync failure rolls back the post-approval document status', async () => {
+  const state = {
+    proposal: { id: 'dp-1', concept_proposal_id: 'cp-1', proponent_id: 'p-1', status: 'APPROVED', current_round: 1, detailed_file_url: 'https://x/m.pdf' },
+    docs: [{ id: 'doc-1', detailed_proposal_id: 'dp-1', kind: 'TECHNICAL_CERTIFICATE', version: 1, file_url: 'https://x/cert-v1.pdf', uploaded_by: 'p-1', uploaded_at: '2026-11-18T00:00:00Z', status: 'SUBMITTED', checked_by: null, checked_at: null, check_note: null }],
+    clearance: null,
+    failClearance: true,
+    hasBudget: false,
+    history: [],
+  };
+  await assert.rejects(
+    () => checks.checkPostApprovalDocument(stubDb(state), { proposalId: 'dp-1', documentId: 'doc-1', actorId: 'staff-1', outcome: 'CHECKED', note: '' }),
+    /clearance down/,
+  );
+  assert.equal(state.docs[0].status, 'SUBMITTED');
+  assert.equal(state.docs[0].checked_by, null);
+});
+
+test('undoing an approved TECHNICAL_CERTIFICATE refuses when a budget exists and restores legacy Letter Desk clearance if present', async () => {
+  const doc = { id: 'doc-1', detailed_proposal_id: 'dp-1', kind: 'TECHNICAL_CERTIFICATE', version: 1, file_url: 'https://x/cert-v1.pdf', uploaded_by: 'p-1', uploaded_at: '2026-11-18T00:00:00Z', status: 'CHECKED', checked_by: 'staff-1', checked_at: '2026-11-18T01:00:00Z', check_note: null };
+  const budgetState = {
+    proposal: { id: 'dp-1', concept_proposal_id: 'cp-1', proponent_id: 'p-1', status: 'APPROVED', current_round: 1, detailed_file_url: 'https://x/m.pdf' },
+    docs: [{ ...doc }],
+    clearance: { detailed_proposal_id: 'dp-1', clearance_file_url: 'https://x/cert-v1.pdf' },
+    hasBudget: true,
+    history: [],
+  };
+  await assert.rejects(
+    () => checks.checkPostApprovalDocument(stubDb(budgetState), { proposalId: 'dp-1', documentId: 'doc-1', actorId: 'staff-1', outcome: 'SUBMITTED', note: '' }),
+    /Line-Item Budget/,
+  );
+  assert.equal(budgetState.docs[0].status, 'CHECKED');
+
+  const legacyState = {
+    proposal: { id: 'dp-1', concept_proposal_id: 'cp-1', proponent_id: 'p-1', status: 'APPROVED', current_round: 1, detailed_file_url: 'https://x/m.pdf' },
+    docs: [{ ...doc }],
+    clearance: { detailed_proposal_id: 'dp-1', clearance_file_url: 'https://x/cert-v1.pdf' },
+    legacyLetter: { id: 'let-1', issued_by: 'head-1', issued_at: '2026-11-01T00:00:00Z' },
+    hasBudget: false,
+    history: [],
+  };
+  const payload = await checks.checkPostApprovalDocument(stubDb(legacyState), { proposalId: 'dp-1', documentId: 'doc-1', actorId: 'staff-1', outcome: 'SUBMITTED', note: '' });
+  assert.equal(legacyState.docs[0].status, 'SUBMITTED');
+  assert.equal(legacyState.clearance.clearance_file_url, '/rpdu/letters?issued=let-1');
+  assert.equal(payload.postApproval.find((g) => g.kind === 'TECHNICAL_CERTIFICATE').current.canUndo, false);
+});

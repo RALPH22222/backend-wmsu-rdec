@@ -29,27 +29,32 @@ test('nextVersion is the highest version of that kind plus one', () => {
   assert.equal(rules.currentOf(rows, 'WORK_PLAN').version, 2);
 });
 
-test('kindsInRequest needs at least one of the two files', () => {
+test('kindsInRequest handles any combination of the three post-approval files', () => {
   assert.deepEqual(rules.kindsInRequest({}), []);
   assert.deepEqual(rules.kindsInRequest(undefined), []);
   assert.deepEqual(rules.kindsInRequest({ work_plan_file: [{}] }), ['WORK_PLAN']);
   assert.deepEqual(rules.kindsInRequest({ work_plan_file: [{}], action_sheet_file: [{}] }), ['ACTION_SHEET', 'WORK_PLAN']);
+  assert.deepEqual(rules.kindsInRequest({ technical_certificate_file: [{}] }), ['TECHNICAL_CERTIFICATE']);
 });
 
-test('parseTemplateKind maps the URL slugs', () => {
+test('parseTemplateKind maps only system templates; the externally issued certificate has no template', () => {
   assert.equal(rules.parseTemplateKind('action-sheet'), 'ACTION_SHEET');
   assert.equal(rules.parseTemplateKind('work-plan'), 'WORK_PLAN');
+  assert.equal(rules.parseTemplateKind('technical-certificate'), null);
   assert.equal(rules.parseTemplateKind('nope'), null);
+  assert.equal(rules.hasTemplateForKind('ACTION_SHEET'), true);
+  assert.equal(rules.hasTemplateForKind('WORK_PLAN'), true);
+  assert.equal(rules.hasTemplateForKind('TECHNICAL_CERTIFICATE'), false);
 });
 
-test('toProponentDocuments always returns two entries with current and history, and no checker identity', () => {
+test('toProponentDocuments always returns three entries with current and history, and no checker identity', () => {
   const rows = [
     row('WORK_PLAN', 1, 'RETURNED', { checked_at: '2026-11-18T00:00:00Z', check_note: 'Add timeline', checked_by: 'secret-user' }),
     row('WORK_PLAN', 2),
   ];
   const result = rules.toProponentDocuments({ proposalStatus: 'APPROVED', rows });
   assert.equal(result.canUpload, true);
-  assert.equal(result.documents.length, 2);
+  assert.equal(result.documents.length, 3);
   assert.equal(result.documents[0].kind, 'ACTION_SHEET');
   assert.equal(result.documents[0].current, null);
   assert.deepEqual(result.documents[0].history, []);
@@ -58,6 +63,8 @@ test('toProponentDocuments always returns two entries with current and history, 
   assert.equal(plan.current.status, 'SUBMITTED');
   assert.equal(plan.history.length, 1);
   assert.equal(plan.history[0].status, 'RETURNED');
+  assert.equal(result.documents[2].kind, 'TECHNICAL_CERTIFICATE');
+  assert.equal(result.documents[2].current, null);
   assert.equal(JSON.stringify(result).includes('secret-user'), false);
 });
 
@@ -65,9 +72,17 @@ test('canUpload and reason reflect proposal status and locked documents', () => 
   const closed = rules.toProponentDocuments({ proposalStatus: 'UNDER_REVIEW', rows: [] });
   assert.equal(closed.canUpload, false);
   assert.ok(closed.reason);
-  assert.equal(closed.documents.length, 2);
-  const locked = rules.toProponentDocuments({ proposalStatus: 'FORWARDED_TO_REO', rows: [row('ACTION_SHEET', 1, 'CHECKED'), row('WORK_PLAN', 1, 'CHECKED')] });
+  assert.equal(closed.documents.length, 3);
+  const locked = rules.toProponentDocuments({
+    proposalStatus: 'FORWARDED_TO_REO',
+    rows: [row('ACTION_SHEET', 1, 'CHECKED'), row('WORK_PLAN', 1, 'CHECKED'), row('TECHNICAL_CERTIFICATE', 1, 'CHECKED')],
+  });
   assert.equal(locked.canUpload, false);
+  const twoCheckedOnly = rules.toProponentDocuments({
+    proposalStatus: 'APPROVED',
+    rows: [row('ACTION_SHEET', 1, 'CHECKED'), row('WORK_PLAN', 1, 'CHECKED')],
+  });
+  assert.equal(twoCheckedOnly.canUpload, true);
   const partial = rules.toProponentDocuments({ proposalStatus: 'APPROVED', rows: [row('ACTION_SHEET', 1, 'CHECKED')] });
   assert.equal(partial.canUpload, true);
 });

@@ -28,7 +28,7 @@ const getForProponent = async (db, { proposalId, userId }) => {
 const upload = async (db, { proposalId, userId, files }) => {
   const proposal = await loadOwned(db, proposalId, userId);
   const kinds = rules.kindsInRequest(files);
-  if (kinds.length === 0) throw fail(400, 'Attach the Action Sheet, the Work Plan, or both.');
+  if (kinds.length === 0) throw fail(400, 'Attach at least one post-approval document.');
   const existing = await listRows(db, proposal.id);
   for (const kind of kinds) {
     const gate = rules.canUploadKind({ proposalStatus: proposal.status, current: rules.currentOf(existing, kind) });
@@ -38,7 +38,7 @@ const upload = async (db, { proposalId, userId, files }) => {
   try {
     for (const kind of kinds) {
       const version = rules.nextVersion(existing, kind);
-      const slug = kind.toLowerCase().replace('_', '-');
+      const slug = kind.toLowerCase().replaceAll('_', '-');
       const item = { fileUrl: await storeProposalFile(db, proposal.id, `post-approval-${slug}-v${version}`, files[rules.FIELD_FOR_KIND[kind]][0]), saved: false };
       stored.push(item);
       const { error } = await db.from('post_approval_documents').insert({ detailed_proposal_id: proposal.id, kind, version, file_url: item.fileUrl, uploaded_by: userId });

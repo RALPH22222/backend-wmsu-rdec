@@ -4,7 +4,7 @@ const { storeProposalFile, removeStoredFiles } = require('./pipelineStorage');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
-const PROPOSAL_COLUMNS = 'id, proponent_id, status, current_round, detailed_file_url';
+const PROPOSAL_COLUMNS = 'id, concept_proposal_id, proponent_id, status, current_round, detailed_file_url';
 const REVISION_COLUMNS = 'id, detailed_proposal_id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, submitted_at, checked_by, checked_at, check_note, returned_by, returned_at, return_note, return_items, corrected_at';
 const DOCUMENT_COLUMNS = 'id, detailed_proposal_id, kind, version, file_url, uploaded_by, uploaded_at, status, checked_by, checked_at, check_note';
 
@@ -22,11 +22,12 @@ const write = async (query, what) => {
 const load = async (db, proposalId) => {
   const proposal = await read(db.from('detailed_proposals').select(PROPOSAL_COLUMNS).eq('id', proposalId).maybeSingle(), 'the proposal');
   if (!proposal) throw fail(404, 'Detailed proposal not found.');
-  const [revisions, documents] = await Promise.all([
+  const [revisions, documents, budget] = await Promise.all([
     read(db.from('proposal_revisions').select(REVISION_COLUMNS).eq('detailed_proposal_id', proposalId).order('revision_number'), 'the revisions'),
     read(db.from('post_approval_documents').select(DOCUMENT_COLUMNS).eq('detailed_proposal_id', proposalId).order('version'), 'the post-approval documents'),
+    read(db.from('budget_allocations').select('id').eq('detailed_proposal_id', proposalId).limit(1), 'the budget allocation'),
   ]);
-  return { proposal, revisions: revisions || [], documents: documents || [] };
+  return { proposal, revisions: revisions || [], documents: documents || [], hasBudget: Boolean(budget?.length) };
 };
 
 const loadNames = async (db, ids) => {
@@ -46,7 +47,7 @@ const viewOf = (r) => ({ id: r.id, revisionNumber: r.revision_number, checkedAt:
 // ---- RPDU view --------------------------------------------------------------
 
 const rpduPayload = async (db, proposalId) => {
-  const { proposal, revisions, documents } = await load(db, proposalId);
+  const { proposal, revisions, documents, hasBudget } = await load(db, proposalId);
   const names = await loadNames(db, [...revisions.flatMap((r) => [r.checked_by, r.returned_by]), ...documents.map((d) => d.checked_by)]);
   const all = revisions.map((r) => ({ id: r.id, revisionNumber: r.revision_number }));
 
@@ -70,7 +71,7 @@ const rpduPayload = async (db, proposalId) => {
     const ofKind = documents.filter((d) => d.kind === kind).sort((a, b) => b.version - a.version);
     const currentVersion = rules.currentVersionOf(documents, kind);
     const latest = ofKind[0];
-    const can = (outcome) => rules.canCheckPostApproval({ status: proposal.status, document: latest, currentVersion, outcome }).ok;
+    const can = (outcome) => rules.canCheckPostApproval({ status: proposal.status, document: latest, currentVersion, outcome, hasBudget }).ok;
     return {
       kind,
       current: latest ? { ...present(latest), canCheck: can('CHECKED'), canUndo: can('SUBMITTED') } : null,
@@ -113,21 +114,83 @@ const returnRevision = async (db, { proposalId, revisionId, actorId, returned, n
   return rpduPayload(db, proposalId);
 };
 
+/** Keeps `technical_clearances` aligned when an uploaded Certificate of Technical Review is approved or undone. */
+const syncTechnicalClearance = async (db, { proposal, document, previousStatus, outcome, actorId, checkedAt }) => {
+  if (document.kind !== 'TECHNICAL_CERTIFICATE') return;
+  if (outcome === 'CHECKED') {
+    await write(
+      db.from('technical_clearances').upsert(
+        {
+          detailed_proposal_id: proposal.id,
+          clearance_file_url: document.file_url,
+          issued_by: actorId,
+          issued_at: checkedAt,
+        },
+        { onConflict: 'detailed_proposal_id' },
+      ).select('id'),
+      'the technical clearance',
+    );
+    return;
+  }
+  if (outcome === 'SUBMITTED' && previousStatus === 'CHECKED') {
+    const legacy = proposal.concept_proposal_id
+      ? await read(
+          db.from('official_letters')
+            .select('id, issued_by, issued_at')
+            .eq('concept_proposal_id', proposal.concept_proposal_id)
+            .eq('template_code', 'WMSU-RPDU-CERT-001.00')
+            .maybeSingle(),
+          'legacy technical certificates',
+        )
+      : null;
+    if (legacy) {
+      await write(
+        db.from('technical_clearances')
+          .update({ clearance_file_url: `/rpdu/letters?issued=${legacy.id}`, issued_by: legacy.issued_by, issued_at: legacy.issued_at })
+          .eq('detailed_proposal_id', proposal.id)
+          .select('id'),
+        'the technical clearance restore',
+      );
+    } else {
+      await write(
+        db.from('technical_clearances').delete().eq('detailed_proposal_id', proposal.id).select('id'),
+        'the technical clearance removal',
+      );
+    }
+  }
+};
+
 const checkPostApprovalDocument = async (db, { proposalId, documentId, actorId, outcome, note }) => {
-  const { proposal, documents } = await load(db, proposalId);
+  const { proposal, documents, hasBudget } = await load(db, proposalId);
   const document = documents.find((d) => d.id === documentId);
   if (!document) throw fail(404, 'Document not found.');
   const input = rules.validatePostApprovalInput({ outcome, note });
   if (!input.ok) throw fail(400, input.reason);
-  const gate = rules.canCheckPostApproval({ status: proposal.status, document, currentVersion: rules.currentVersionOf(documents, document.kind), outcome: input.outcome });
+  const gate = rules.canCheckPostApproval({
+    status: proposal.status, document, currentVersion: rules.currentVersionOf(documents, document.kind), outcome: input.outcome, hasBudget,
+  });
   if (!gate.ok) throw fail(409, gate.reason);
 
+  const previous = {
+    status: document.status,
+    checked_by: document.checked_by,
+    checked_at: document.checked_at,
+    check_note: document.check_note,
+  };
+  const checkedAt = new Date().toISOString();
   const patch = input.outcome === 'SUBMITTED'
     ? { status: 'SUBMITTED', checked_by: null, checked_at: null, check_note: null }
-    : { status: input.outcome, checked_by: actorId, checked_at: new Date().toISOString(), check_note: input.note || null };
+    : { status: input.outcome, checked_by: actorId, checked_at: checkedAt, check_note: input.note || null };
   const updated = await write(db.from('post_approval_documents').update(patch)
-    .eq('id', documentId).eq('detailed_proposal_id', proposalId).eq('status', document.status).select('id'), 'the document check');
+    .eq('id', documentId).eq('detailed_proposal_id', proposalId).eq('status', previous.status).select('id'), 'the document check');
   if (!updated?.length) throw fail(409, 'The document changed. Refresh and try again.');
+
+  try {
+    await syncTechnicalClearance(db, { proposal, document, previousStatus: previous.status, outcome: input.outcome, actorId, checkedAt });
+  } catch (error) {
+    await db.from('post_approval_documents').update(previous).eq('id', documentId).eq('detailed_proposal_id', proposalId).select('id');
+    throw error;
+  }
 
   const name = `Post-approval ${rules.KIND_LABEL[document.kind]} (version ${document.version})`;
   const text = input.outcome === 'CHECKED' ? `${name} checked` : input.outcome === 'RETURNED' ? `${name} returned for correction` : `${name} check undone`;

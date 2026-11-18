@@ -3,8 +3,12 @@
 
 const REVISION_ITEMS = Object.freeze(['MANUSCRIPT', 'ACTION_SHEET', 'REVISION_HISTORY']);
 const ITEM_LABEL = Object.freeze({ MANUSCRIPT: 'Revised manuscript', ACTION_SHEET: 'Action Sheet', REVISION_HISTORY: 'Revision History' });
-const POST_APPROVAL_KINDS = Object.freeze(['ACTION_SHEET', 'WORK_PLAN']);
-const KIND_LABEL = Object.freeze({ ACTION_SHEET: 'Action Sheet', WORK_PLAN: 'Work Plan' });
+const POST_APPROVAL_KINDS = Object.freeze(['ACTION_SHEET', 'WORK_PLAN', 'TECHNICAL_CERTIFICATE']);
+const KIND_LABEL = Object.freeze({
+  ACTION_SHEET: 'Action Sheet',
+  WORK_PLAN: 'Work Plan',
+  TECHNICAL_CERTIFICATE: 'Certificate of Technical Review',
+});
 const NOTE_MIN = 10;
 const NOTE_MAX = 2000;
 
@@ -73,12 +77,16 @@ const missingCorrectionItems = ({ returnedItems, files }) =>
 /** revisionState for display: RETURNED beats CHECKED beats SUBMITTED. */
 const revisionState = ({ checkedAt, returnedAt }) => (returnedAt ? 'RETURNED' : checkedAt ? 'CHECKED' : 'SUBMITTED');
 
-const canCheckPostApproval = ({ status, document, currentVersion, outcome }) => {
+const canCheckPostApproval = ({ status, document, currentVersion, outcome, hasBudget = false }) => {
   if (!POST_APPROVAL_STATUSES.has(status)) return no('Post-approval documents can be checked once the proposal is approved.');
   if (!document) return no('Document not found.');
   if (document.version !== currentVersion) return no('Only the latest uploaded version can be checked or returned.');
   if (outcome === 'SUBMITTED') {
     if (document.status === 'SUBMITTED') return no('This document has not been checked or returned.');
+    if (document.kind === 'TECHNICAL_CERTIFICATE' && document.status === 'CHECKED') {
+      if (status === 'FORWARDED_TO_REO') return no('Cannot undo the certificate approval after forwarding to the REO.');
+      if (hasBudget) return no('Cannot undo the certificate approval once a Line-Item Budget exists.');
+    }
     return ok();
   }
   if (outcome !== 'CHECKED' && outcome !== 'RETURNED') return no('Outcome must be CHECKED, RETURNED or SUBMITTED.');

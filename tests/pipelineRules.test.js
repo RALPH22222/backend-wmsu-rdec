@@ -205,7 +205,7 @@ test('canForwardToReo evaluates the five gateway items', () => {
     'Three evaluators recommended Approval in the final round',
     'Every evaluator attached the assessment form and action sheet',
     'Every revision cross-checked against its action sheet',
-    'Certificate of Technical Review issued',
+    'Certificate of Technical Review approved',
   ]);
 
   const notApproved = rules.canForwardToReo({ status: 'UNDER_REVIEW', currentRound: 2, reviews: [seat('APPROVAL'), seat('APPROVAL'), seat('APPROVAL')], revisions: [], hasClearance: true });
@@ -229,7 +229,7 @@ test('canForwardToReo evaluates the five gateway items', () => {
   assert.equal(roundOne.items[3].ok, true);
   assert.equal(roundOne.items[3].detail, 'No revisions were requested');
   assert.equal(roundOne.items[4].ok, false);
-  assert.equal(roundOne.items[4].detail, 'Issue it from the Letter Desk');
+  assert.equal(roundOne.items[4].detail, 'Proponent uploads the issued certificate; check it in Document checks');
   assert.equal(roundOne.ok, false);
 
   const forwarded = rules.canForwardToReo({ status: 'FORWARDED_TO_REO', currentRound: 2, reviews: [seat('APPROVAL'), seat('APPROVAL'), seat('APPROVAL')], revisions: [{ checkedAt: 'x' }], hasClearance: true });

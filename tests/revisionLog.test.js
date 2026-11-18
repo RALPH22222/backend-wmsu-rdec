@@ -12,20 +12,24 @@ const system = () => log.buildSystemEntries({
     { id: 'r1', revision_number: 1, revised_file_url: 'https://x/r.pdf', action_sheet_file_url: null, revision_history_file_url: 'https://x/h.pdf', proponent_notes: 'Done', submitted_at: '2026-10-01T02:00:00Z', checked_by: 'u1', checked_at: '2026-10-02T02:00:00Z', check_note: 'ok', returned_at: null },
     { id: 'r2', revision_number: 2, submitted_at: '2026-10-10T02:00:00Z', returned_at: '2026-10-11T02:00:00Z', returned_by: 'u2', return_items: ['Action Sheet'], return_note: 'missing', corrected_at: null },
   ],
-  postDocs: [{ id: 'p1', kind: 'WORK_PLAN', version: 2, file_url: 'https://x/w.pdf', uploaded_by: 'u1', uploaded_at: '2026-11-01T02:00:00Z', status: 'CHECKED', checked_by: 'u2', checked_at: '2026-11-02T02:00:00Z' }],
+  postDocs: [
+    { id: 'p1', kind: 'WORK_PLAN', version: 2, file_url: 'https://x/w.pdf', uploaded_by: 'u1', uploaded_at: '2026-11-01T02:00:00Z', status: 'CHECKED', checked_by: 'u2', checked_at: '2026-11-02T02:00:00Z' },
+    { id: 'p2', kind: 'TECHNICAL_CERTIFICATE', version: 1, file_url: 'https://x/c.pdf', uploaded_by: 'u1', uploaded_at: '2026-11-03T02:00:00Z', status: 'SUBMITTED' },
+  ],
   summaries: [{ round: 1, outcome: 'REVISION_REQUESTED', published_at: '2026-09-25T02:00:00Z' }, { round: 2, outcome: 'APPROVED', published_at: null }],
   names,
 });
 
 test('system entries carry stable refKeys and derived details', () => {
   const entries = system();
-  assert.deepEqual(entries.map((e) => e.refKey), ['submission', 'manuscript:v1', 'revision:r1', 'revision:r2', 'post-approval:p1', 'outcome:1']);
+  assert.deepEqual(entries.map((e) => e.refKey), ['submission', 'manuscript:v1', 'revision:r1', 'revision:r2', 'post-approval:p1', 'post-approval:p2', 'outcome:1']);
   const r1 = entries.find((e) => e.refKey === 'revision:r1');
   assert.ok(r1.details.some((d) => d.startsWith('Cross-checked by A. Cruz')));
   assert.equal(r1.files.length, 2);
   assert.ok(entries.find((e) => e.refKey === 'revision:r2').details.some((d) => d.startsWith('Returned for correction: Action Sheet')));
   assert.equal(entries.find((e) => e.refKey === 'outcome:1').title, 'Round 1 outcome: Revision requested');
   assert.equal(entries.find((e) => e.refKey === 'post-approval:p1').defaultLabel, 'Work Plan v2');
+  assert.equal(entries.find((e) => e.refKey === 'post-approval:p2').defaultLabel, 'Technical Certificate v1');
 });
 
 test('mergeLog sorts oldest first, applies stored remarks and labels, and adds manual entries', () => {
@@ -34,7 +38,7 @@ test('mergeLog sorts oldest first, applies stored remarks and labels, and adds m
     { id: 'm1', ref_key: null, version_label: 'Office', entry_date: '2026-09-05', remarks: 'Hard copy received', created_by: 'u1', created_at: '2026-09-05T08:00:00Z' },
   ];
   const merged = log.mergeLog({ systemEntries: system(), stored, names });
-  assert.deepEqual(merged.map((e) => e.key), ['submission', 'manual:m1', 'manuscript:v1', 'outcome:1', 'revision:r1', 'revision:r2', 'post-approval:p1']);
+  assert.deepEqual(merged.map((e) => e.key), ['submission', 'manual:m1', 'manuscript:v1', 'outcome:1', 'revision:r1', 'revision:r2', 'post-approval:p1', 'post-approval:p2']);
   const r1 = merged.find((e) => e.key === 'revision:r1');
   assert.equal(r1.versionLabel, 'v1.1');
   assert.equal(r1.remarks, 'Hard copy ok');

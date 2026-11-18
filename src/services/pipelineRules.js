@@ -239,7 +239,7 @@ const GATEWAY_LABELS = Object.freeze({
   panel: 'Three evaluators recommended Approval in the final round',
   files: 'Every evaluator attached the assessment form and action sheet',
   revisions: 'Every revision cross-checked against its action sheet',
-  certificate: 'Certificate of Technical Review issued',
+  certificate: 'Certificate of Technical Review approved',
 });
 
 /** Flow 7.8 gate. `reviews` are formatted seats ({ assessmentFileUrl, actionSheetUrl, submissions[{ round, recommendation }] }); `revisions` carry `checkedAt`. */
@@ -255,7 +255,7 @@ const canForwardToReo = ({ status, currentRound, reviews, revisions, hasClearanc
     { key: 'files', label: GATEWAY_LABELS.files, ok: reviews.length === panel && filed === panel, detail: `${filed} of ${panel} evaluators with both files` },
     { key: 'revisions', label: GATEWAY_LABELS.revisions, ok: unchecked === 0,
       detail: revisions.length === 0 ? 'No revisions were requested' : unchecked === 0 ? `${revisions.length} of ${revisions.length} cross-checked` : `${unchecked} of ${revisions.length} revisions not yet cross-checked` },
-    { key: 'certificate', label: GATEWAY_LABELS.certificate, ok: Boolean(hasClearance), detail: hasClearance ? 'Issued from the Letter Desk' : 'Issue it from the Letter Desk' },
+    { key: 'certificate', label: GATEWAY_LABELS.certificate, ok: Boolean(hasClearance), detail: hasClearance ? 'Approved in Document checks' : 'Proponent uploads the issued certificate; check it in Document checks' },
   ];
   return { ok: status === STATUS.APPROVED && items.every((item) => item.ok), items };
 };

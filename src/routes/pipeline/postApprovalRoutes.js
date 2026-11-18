@@ -11,7 +11,11 @@ const templates = require('../../services/postApprovalTemplates');
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const proponentOnly = [requireAuth, requireRole('PROPONENT')];
-const uploadPostApproval = fieldsMiddleware([{ name: 'action_sheet_file', maxCount: 1 }, { name: 'work_plan_file', maxCount: 1 }]);
+const uploadPostApproval = fieldsMiddleware([
+  { name: 'action_sheet_file', maxCount: 1 },
+  { name: 'work_plan_file', maxCount: 1 },
+  { name: 'technical_certificate_file', maxCount: 1 },
+], true);
 
 router.get('/my-proposals/:id/post-approval-documents', ...proponentOnly, async (req, res, next) => {
   try {
