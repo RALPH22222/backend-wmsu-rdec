@@ -164,4 +164,42 @@ test('evaluator requests do not query proposal identities, and ineligible propon
   assert.equal(db.log.length, 0);
   await currentNotifications(db, context);
   assert.equal(db.log.some((entry) => entry.table === 'call_for_proposals'), false);
+  assert.equal(db.log.some((entry) => entry.table === 'temporary_evaluator_email_invitations'), false);
+});
+
+test('RPDU and Admin receive notifications only when invited evaluators finish account setup', async () => {
+  const acceptedAt = '2026-11-18T05:30:00Z';
+  const db = database({
+    temporary_evaluator_email_invitations: [
+      {
+        id: 'inv-1',
+        email: 'elena@gmail.com',
+        accepted_at: acceptedAt,
+        accepted_user: { first_name: 'Elena', middle_name: 'R.', last_name: 'Cruz' },
+      },
+      {
+        id: 'inv-2',
+        email: 'pending@gmail.com',
+        accepted_at: null,
+        accepted_user: null,
+      },
+    ],
+  });
+
+  const rpdu = await listNotifications(db, { userId: 'rpdu-1', role: 'RPDU' });
+  assert.equal(rpdu.items.length, 1);
+  assert.equal(rpdu.unreadCount, 1);
+  assert.equal(rpdu.items[0].title, 'Evaluator invitation accepted');
+  assert.match(rpdu.items[0].message, /Elena R\. Cruz \(elena@gmail\.com\)/);
+  assert.equal(rpdu.items[0].href, '/rpdu?tab=evaluators');
+
+  const admin = await listNotifications(db, { userId: 'admin-1', role: 'ADMIN' });
+  assert.equal(admin.items.length, 1);
+  assert.equal(admin.items[0].href, '/admin?tab=evaluators');
+
+  await markNotificationsRead(db, { userId: 'rpdu-1', role: 'RPDU' }, [rpdu.items[0].id]);
+  assert.equal((await listNotifications(db, { userId: 'rpdu-1', role: 'RPDU' })).unreadCount, 0);
+
+  const proponent = await listNotifications(db, context);
+  assert.equal(proponent.items.length, 0);
 });

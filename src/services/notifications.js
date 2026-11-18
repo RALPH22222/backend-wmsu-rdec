@@ -14,8 +14,11 @@ const selection = `id, call_id, proponent_id, title, submitted_at,
     proxy_requests:aihr_proxy_requests(id, invitation_round, status, requested_at, decided_at)),
   aihr:aihr_results(verdict, logged_at, updated_at)`;
 
+const personName = (person) => (person ? [person.first_name, person.middle_name, person.last_name, person.suffix].filter(Boolean).join(' ') : '');
+const INVITE_SELECTION = 'id, email, accepted_at, accepted_user:users!temporary_evaluator_email_invitations_accepted_user_id_fkey(first_name, middle_name, last_name, suffix)';
+
 /** Current workflow updates and outstanding tasks; source records remain authoritative. */
-function buildNotifications({ proposals = [], calls = [], role, userId, now = new Date() }) {
+function buildNotifications({ proposals = [], calls = [], evaluatorInvites = [], role, userId, now = new Date() }) {
   if (!['PROPONENT', 'RPDU', 'ADMIN'].includes(role)) return [];
   const staff = role !== 'PROPONENT';
   const base = role === 'ADMIN' ? '/admin' : '/rpdu';
@@ -96,7 +99,31 @@ function buildNotifications({ proposals = [], calls = [], role, userId, now = ne
       add('aihr-result', proposal.id, [aihr.verdict, aihr.updated_at || aihr.logged_at], `AIHR result: ${verdict}`, proposal.title, '/proponent/detailed-proposals', aihr.updated_at || aihr.logged_at);
     }
   }
+  if (staff) {
+    for (const invite of evaluatorInvites) {
+      if (!invite?.accepted_at) continue;
+      const account = one(invite.accepted_user);
+      const name = personName(account);
+      const message = name
+        ? `${name} (${invite.email}) set up their evaluator account.`
+        : `${invite.email} set up their evaluator account.`;
+      add('evaluator-invite-accepted', invite.id, invite.accepted_at, 'Evaluator invitation accepted', message, `${base}?tab=evaluators`, invite.accepted_at);
+    }
+  }
   return items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id));
+}
+
+async function readOptionalInvitePages(db) {
+  const rows = [];
+  for (let offset = 0; ; offset += 500) {
+    const { data, error } = await db.from('temporary_evaluator_email_invitations').select(INVITE_SELECTION).order('id').range(offset, offset + 499);
+    if (error) {
+      if (['PGRST205', '42P01'].includes(error.code)) return [];
+      throw fail(503, 'Unable to load notifications. Check the notification migration and try again.');
+    }
+    rows.push(...(data || []));
+    if (!data || data.length < 500) return rows;
+  }
 }
 
 async function readPages(makeQuery) {
@@ -111,7 +138,8 @@ async function readPages(makeQuery) {
 
 async function currentNotifications(db, { userId, role, submissionCallId }, now = new Date()) {
   if (!['PROPONENT', 'RPDU', 'ADMIN'].includes(role)) return [];
-  const [proposals, calls] = await Promise.all([
+  const staff = role !== 'PROPONENT';
+  const [proposals, calls, evaluatorInvites] = await Promise.all([
     readPages(() => {
       let query = db.from('concept_proposals').select(selection).order('id');
       if (role === 'PROPONENT') query = query.eq('proponent_id', userId);
@@ -122,8 +150,9 @@ async function currentNotifications(db, { userId, role, submissionCallId }, now 
       if (role === 'PROPONENT') query = query.eq('id', submissionCallId);
       return query;
     }),
+    staff ? readOptionalInvitePages(db) : [],
   ]);
-  return buildNotifications({ proposals, calls, role, userId, now });
+  return buildNotifications({ proposals, calls, evaluatorInvites, role, userId, now });
 }
 
 async function listNotifications(db, context) {
