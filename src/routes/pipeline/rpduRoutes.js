@@ -4,7 +4,9 @@ const { requireRole, requireRpduHead } = require('../../middlewares/auth/require
 const queries = require('../../services/pipelineQueries');
 const actions = require('../../services/pipelineActions');
 const { parseRound } = require('../../services/pipelineRules');
-const { uploadReviewSubmission } = require('../../middlewares/upload/pipelineUpload');
+const { uploadReviewSubmission, uploadNda } = require('../../middlewares/upload/pipelineUpload');
+const ndaDocx = require('../../services/ndaDocx');
+const { manilaDate } = require('../../services/actionSheetDocx');
 const { listReceivedExternalFundingRequests, getExternalFundingDocumentUrl } = require('../../services/externalFundingQueries');
 const { saveEvaluatorProfile } = require('../../services/evaluatorProfiles');
 const temporaryEvaluators = require('../../services/temporaryEvaluators');
@@ -167,11 +169,55 @@ router.post('/proposals/:id/reviews/:reviewId/invitation', async (req, res, next
 
 router.post('/proposals/:id/reviews', requireRpduHead, async (req, res, next) => {
   try {
-    const evaluatorId = req.body?.evaluatorId;
     if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    if (req.body?.mode === 'EMAIL_ONLY') {
+      const result = await actions.assignEmailOnlyEvaluator(req.db, {
+        proposalId: req.params.id,
+        name: req.body?.name,
+        email: req.body?.email,
+        affiliation: req.body?.affiliation,
+        actorId: req.user.id,
+      });
+      return res.status(201).json({ success: true, data: await proposalData(req, result.proposal), warning: result.warning || null });
+    }
+    const evaluatorId = req.body?.evaluatorId;
     if (typeof evaluatorId !== 'string' || !uuid.test(evaluatorId)) return badId(res, 'evaluator ID');
     const result = await actions.assignEvaluator(req.db, { proposalId: req.params.id, evaluatorId, actorId: req.user.id, origin: req.headers.origin });
     res.status(201).json({ success: true, data: await proposalData(req, result.proposal), warning: result.warning || null });
+  } catch (error) { next(error); }
+});
+
+// RPDU/ADMIN downloads a seat's pre-filled NDA .docx template (e.g. to email manually to an email-only reviewer).
+router.get('/proposals/:id/reviews/:reviewId/nda-template', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    if (!uuid.test(req.params.reviewId)) return badId(res, 'review ID');
+    const row = await actions.mustLoad(req.db, req.params.id);
+    const proposal = queries.toRpduProposal(row);
+    const seat = proposal.panel.find((item) => item.id === req.params.reviewId);
+    if (!seat) return res.status(404).json({ success: false, message: 'Assignment not found.' });
+    const buffer = await ndaDocx.render({
+      code: proposal.code,
+      title: proposal.title,
+      reviewerName: seat.evaluatorName,
+      date: manilaDate(),
+    });
+    res.set('Content-Type', ndaDocx.DOCX_MIME).set('Cache-Control', 'private, no-store').attachment(ndaDocx.fileNameFor(proposal.code)).send(buffer);
+  } catch (error) { next(error); }
+});
+
+// RPDU/ADMIN records a signed NDA received by email for any open seat (portal or email-only).
+router.post('/proposals/:id/reviews/:reviewId/nda', uploadNda, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'proposal ID');
+    if (!uuid.test(req.params.reviewId)) return badId(res, 'review ID');
+    const proposal = await actions.recordEmailedNda(req.db, {
+      proposalId: req.params.id,
+      reviewId: req.params.reviewId,
+      actorId: req.user.id,
+      file: req.files?.nda?.[0],
+    });
+    res.status(201).json({ success: true, data: await proposalData(req, proposal) });
   } catch (error) { next(error); }
 });
 

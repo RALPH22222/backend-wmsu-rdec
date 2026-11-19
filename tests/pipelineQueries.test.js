@@ -416,3 +416,14 @@ test('project period: none yet is null; a legacy notarized contract without a pe
   const external = toRpduProposal({ ...row(), status: 'APPROVED', concept_proposal_id: null, external_funding_request_id: 'x' });
   assert.equal(external.canSetProjectPeriod, false);
 });
+
+test('toRpduProposal exposes concept researchAgendas with legacy fallback while blind reviews omit them', () => {
+  const multi = row();
+  multi.concept.research_agendas = ['Artificial Intelligence & Digital Transformation', 'Food Security'];
+  assert.deepEqual(toRpduProposal(multi).researchAgendas, ['Artificial Intelligence & Digital Transformation', 'Food Security']);
+  assert.equal('researchAgendas' in toBlindReview(multi, 'r-a'), false);
+
+  const legacy = row();
+  legacy.concept.research_agenda = 'Disaster Risk Management';
+  assert.deepEqual(toRpduProposal(legacy).researchAgendas, ['Disaster Risk Management']);
+});

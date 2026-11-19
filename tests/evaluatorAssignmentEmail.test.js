@@ -4,7 +4,12 @@ process.env.SUPABASE_URL = 'https://example.supabase.co';
 process.env.SUPABASE_ANON_KEY = 'test-anon-key';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-key';
 
-const { buildEvaluatorAssignmentEmail, sendEvaluatorAssignmentEmail } = require('../src/services/evaluatorAssignmentEmail');
+const {
+  buildEvaluatorAssignmentEmail,
+  sendEvaluatorAssignmentEmail,
+  buildEmailOnlyAssignmentEmail,
+  sendEmailOnlyAssignmentEmail,
+} = require('../src/services/evaluatorAssignmentEmail');
 const ndaDocx = require('../src/services/ndaDocx');
 const actions = require('../src/services/pipelineActions');
 
@@ -174,4 +179,82 @@ test('assignEvaluator delivers access instructions + NDA without failing the sea
   // Combines same-department notice with email delivery warning cleanly.
   assert.match(result.warning, /Same department/);
   assert.match(result.warning, /Access email failed/);
+});
+
+test('buildEmailOnlyAssignmentEmail and assignEmailOnlyEvaluator send NDA without portal links or user accounts', async () => {
+  const mail = buildEmailOnlyAssignmentEmail({
+    reviewerName: 'Dr. External Specialist',
+    code: 'TR-2026-EXT001',
+    title: 'Marine Biodiversity Survey',
+  });
+  assert.match(mail.subject, /TR-2026-EXT001/);
+  assert.ok(mail.text.includes('no portal account required'));
+  assert.equal(mail.text.includes('/login'), false);
+  assert.equal(mail.html.includes('/evaluator/reviews/'), false);
+
+  let captured = null;
+  const sent = await sendEmailOnlyAssignmentEmail(
+    { reviewId: 'rev-ext', code: 'TR-2026-EXT001', title: 'Marine Biodiversity Survey', reviewerName: 'Dr. External Specialist', email: 'ext@uni.edu' },
+    {
+      emailConfigured: () => true,
+      renderNda: ndaDocx.render,
+      fileNameForNda: ndaDocx.fileNameFor,
+      manilaDate: () => '2026-11-19',
+      async sendNotificationEmail(payload) {
+        captured = payload;
+        return 'msg-ext-1';
+      },
+    },
+  );
+  assert.equal(sent.status, 'SENT');
+  assert.equal(captured.recipient.email, 'ext@uni.edu');
+  assert.equal(captured.attachments[0].filename, 'NDA-TR-2026-EXT001.docx');
+
+  const proposalId = '00000000-0000-4000-8000-000000000090';
+  const proposal = {
+    id: proposalId,
+    status: 'PENDING_ASSIGNMENT',
+    current_round: 1,
+    proponent_id: 'prop-1',
+    proponent: { email: 'proponent@wmsu.edu.ph', department_id: 4 },
+    funding_classification: 'INSTITUTIONAL',
+    detailed_file_url: 'https://example.supabase.co/storage/v1/object/sign/proposals/m.pdf',
+    concept: { title: 'Marine Biodiversity Survey', screening: { decision: 'PASS' }, aihr: { verdict: 'PASS' } },
+    reviews: [],
+    declines: [],
+    revisions: [],
+    history: [],
+  };
+  const db = {
+    from() {
+      const q = {
+        select: () => q,
+        eq: () => q,
+        order: () => q,
+        insert(value) {
+          proposal.reviews.push({ id: 'rev-ext-1', ...value });
+          return q;
+        },
+        update: () => q,
+        async maybeSingle() { return { data: proposal, error: null }; },
+        async single() { return { data: { id: 'rev-ext-1' }, error: null }; },
+        then(resolve) { return Promise.resolve({ data: [], count: proposal.reviews.length, error: null }).then(resolve); },
+      };
+      return q;
+    },
+  };
+
+  let mailed = null;
+  const assigned = await actions.assignEmailOnlyEvaluator(
+    db,
+    { proposalId, name: 'Dr. External Specialist', email: 'ext@uni.edu', affiliation: 'Marine Biology', actorId: 'head-1' },
+    { async sendEmailOnlyAssignmentEmail(payload) { mailed = payload; return { status: 'SENT', warning: null }; } },
+  );
+  assert.equal(assigned.proposal.panel.length, 1);
+  assert.equal(assigned.proposal.panel[0].deliveryMode, 'EMAIL_ONLY');
+  assert.equal(assigned.proposal.panel[0].evaluatorId, null);
+  assert.equal(assigned.proposal.panel[0].evaluatorName, 'Dr. External Specialist');
+  assert.equal(assigned.proposal.panel[0].evaluatorEmail, 'ext@uni.edu');
+  assert.equal(assigned.proposal.panel[0].nda.state, 'REQUIRED');
+  assert.equal(mailed.email, 'ext@uni.edu');
 });

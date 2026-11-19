@@ -3,7 +3,7 @@ const aihrRules = require('./aihrRules');
 const queries = require('./pipelineQueries');
 const { storeReviewFile, storeProposalFile, removeStoredFiles } = require('./pipelineStorage');
 const { temporaryAccountState, activateForProposalAssignment, syncAfterEvaluationChange } = require('./temporaryEvaluators');
-const { sendEvaluatorAssignmentEmail } = require('./evaluatorAssignmentEmail');
+const { sendEvaluatorAssignmentEmail, sendEmailOnlyAssignmentEmail } = require('./evaluatorAssignmentEmail');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -56,6 +56,12 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId, origin },
   }
 
   const proponent = Array.isArray(row.proponent) ? row.proponent[0] : row.proponent;
+  const duplicateExternalEmail = Boolean(candidate.email) && (row.reviews || []).some((review) =>
+    review.delivery_mode === 'EMAIL_ONLY'
+    && review.external_evaluator_email
+    && review.external_evaluator_email.trim().toLowerCase() === candidate.email.trim().toLowerCase());
+  if (duplicateExternalEmail) throw fail(409, 'Already assigned to this proposal');
+
   const check = rules.canAssignEvaluator({
     proposal: {
       status: row.status, proponentId: row.proponent_id, proponentDepartmentId: proponent?.department_id ?? null,
@@ -97,6 +103,76 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId, origin },
   });
   const warnings = [check.warning, mailResult?.warning].filter(Boolean);
   return { proposal: queries.toRpduProposal(finalRow), warning: warnings.length ? warnings.join(' ') : null };
+};
+
+/** Assigns an email-only evaluator directly to a seat without creating a portal user account; emails blind invite + NDA .docx. */
+const assignEmailOnlyEvaluator = async (db, { proposalId, name, email, affiliation = '', actorId }, deps) => {
+  const input = rules.validateEmailOnlyEvaluator({ name, email, affiliation });
+  if (!input.ok) throw fail(400, input.errors.join('. '));
+
+  const row = await mustLoad(db, proposalId);
+  if (!queries.technicalReviewReady(row)) throw fail(409, 'AIHR clearance and any required en banc approval are needed before technical review.');
+  if (!row.funding_classification) throw fail(409, 'Set the proposal funding classification before assigning evaluators.');
+  if (row.funding_classification !== 'INSTITUTIONAL') throw fail(409, 'Outsourced proposals do not enter technical review.');
+
+  const proponent = one(row.proponent);
+  const existingReviews = (row.reviews || []).map((review) => ({
+    evaluatorId: review.evaluator_id,
+    email: review.delivery_mode === 'EMAIL_ONLY' ? review.external_evaluator_email : one(review.evaluator)?.email,
+  }));
+  const check = rules.canAssignEmailOnlyEvaluator({
+    proposal: {
+      status: row.status,
+      manuscriptSubmitted: !rules.isPlaceholderUrl(row.detailed_file_url, process.env.SUPABASE_URL),
+      anonymityChecked: Boolean(row.anonymity_checked_at),
+    },
+    reviews: existingReviews,
+    candidateEmail: input.value.email,
+    proponentEmail: proponent?.email || null,
+  });
+  if (!check.ok) throw fail(409, check.reason);
+
+  const { data: inserted, error: insertError } = await db
+    .from('technical_reviews')
+    .insert({
+      detailed_proposal_id: row.id,
+      evaluator_id: null,
+      delivery_mode: 'EMAIL_ONLY',
+      external_evaluator_name: input.value.name,
+      external_evaluator_email: input.value.email,
+      external_evaluator_affiliation: input.value.affiliation,
+      assigned_by: actorId,
+      status: 'PENDING',
+    })
+    .select('id')
+    .single();
+  if (insertError) {
+    if (insertError.code === '23505') throw fail(409, 'Already assigned to this proposal');
+    if (['23514', '40P01'].includes(insertError.code)) throw fail(409, insertError.message);
+    throw fail(503, `Unable to save the assignment: ${insertError.message}`);
+  }
+
+  const { count, error: countError } = await db.from('technical_reviews').select('id', { count: 'exact', head: true }).eq('detailed_proposal_id', row.id);
+  if (countError) throw fail(503, `Unable to count the panel: ${countError.message}`);
+  if ((count || 0) > rules.MAX_EVALUATORS_PER_PROPOSAL) {
+    await write(db.from('technical_reviews').delete().eq('id', inserted.id).select('id'), 'the rollback of the assignment');
+    throw fail(409, 'Maximum of 3 evaluators already assigned');
+  }
+
+  const fresh = await mustLoad(db, row.id);
+  const next = rules.statusAfterAssignment(fresh.status, count || 0);
+  if (next !== fresh.status) await setStatus(db, fresh, next, { note: 'Panel complete — review opened', by: actorId });
+
+  const finalRow = await mustLoad(db, row.id);
+  const blind = queries.toBlindReview(finalRow, inserted.id);
+  const mailResult = await (deps?.sendEmailOnlyAssignmentEmail || sendEmailOnlyAssignmentEmail)({
+    reviewId: inserted.id,
+    code: blind?.code || rules.blindCodeFor(finalRow),
+    title: blind?.title || 'Research proposal',
+    reviewerName: input.value.name,
+    email: input.value.email,
+  });
+  return { proposal: queries.toRpduProposal(finalRow), warning: mailResult?.warning || null };
 };
 
 /** After an evaluator's compare-and-set matched zero rows: the seat is gone (RPDU removed it) → 404, otherwise they already responded → 409.
@@ -162,7 +238,7 @@ const unassignEvaluator = async (db, { reviewId, actorId }) => {
 
   await deleteSeat(db, { reviewId });
   await settlePanelAfterRemoval(db, { row, actorId, note: 'Evaluator removed — panel incomplete' });
-  await syncAfterEvaluationChange(db, review.evaluator_id);
+  if (review.evaluator_id) await syncAfterEvaluationChange(db, review.evaluator_id);
   return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
@@ -288,7 +364,12 @@ const recordEmailReview = async (db, { proposalId, reviewId, actorId, body, file
 
   const assessment = files?.assessment_file?.[0];
   const actionSheet = files?.action_sheet_file?.[0];
-  const gate = rules.canRecordEmailReview({ proposalStatus: row.status, hasSubmissionThisRound: (mine?.submissions || []).some((s) => s.round === row.current_round) });
+  const ndaState = ndaStateOfSeat(mine || {});
+  const gate = rules.canRecordEmailReview({
+    proposalStatus: row.status,
+    hasSubmissionThisRound: (mine?.submissions || []).some((s) => s.round === row.current_round),
+    ndaState,
+  });
   if (!gate.ok) throw fail(409, gate.reason);
   const input = rules.validateEmailSubmission({
     recommendation: body?.recommendation, remarks: body?.remarks, emailMessage: body?.email_message, emailReceivedAt: body?.email_received_at, hasAssessmentFile: Boolean(assessment),
@@ -359,8 +440,13 @@ const respondToInvitation = async (db, { reviewId, userId, body }) => {
 
 // ---- Evaluator NDA (signed undertaking) and RPDU's check -------------------
 
-const NDA_SEAT_SELECT = 'id, detailed_proposal_id, evaluator_id, accepted_at, nda_file_url, nda_uploaded_at, nda_check_outcome';
-const ndaStateOfSeat = (seat) => rules.ndaStateFor({ acceptedAt: seat.accepted_at, ndaFileUrl: seat.nda_file_url, ndaCheckOutcome: seat.nda_check_outcome });
+const NDA_SEAT_SELECT = 'id, detailed_proposal_id, evaluator_id, delivery_mode, accepted_at, nda_file_url, nda_uploaded_at, nda_reported_emailed_at, nda_source, nda_check_outcome';
+const ndaStateOfSeat = (seat) => rules.ndaStateFor({
+  deliveryMode: seat.delivery_mode === 'EMAIL_ONLY' ? 'EMAIL_ONLY' : 'PORTAL',
+  acceptedAt: seat.accepted_at,
+  ndaFileUrl: seat.nda_file_url,
+  ndaCheckOutcome: seat.nda_check_outcome,
+});
 const loadNdaSeat = async (db, reviewId) => {
   const { data: seat, error } = await db.from('technical_reviews').select(NDA_SEAT_SELECT).eq('id', reviewId).maybeSingle();
   if (error) throw fail(503, `Unable to read the assignment: ${error.message}`);
@@ -381,7 +467,16 @@ const uploadNda = async (db, { reviewId, userId, file }) => {
   const now = new Date().toISOString();
   // Compare-and-set: never overwrite an NDA that RPDU verified while this upload was in flight.
   const { data: updated, error } = await db.from('technical_reviews')
-    .update({ nda_file_url: url, nda_uploaded_at: now, nda_checked_at: null, nda_checked_by: null, nda_check_outcome: null, nda_check_note: '' })
+    .update({
+      nda_file_url: url,
+      nda_uploaded_at: now,
+      nda_source: 'PORTAL',
+      nda_recorded_by: null,
+      nda_checked_at: null,
+      nda_checked_by: null,
+      nda_check_outcome: null,
+      nda_check_note: '',
+    })
     .eq('id', reviewId).or('nda_check_outcome.is.null,nda_check_outcome.eq.REJECTED')
     .select('id');
   if (error || !updated?.length) {
@@ -392,6 +487,62 @@ const uploadNda = async (db, { reviewId, userId, file }) => {
   // Only once the CAS has won, so a concurrent verifier never loses the file it looked at.
   if (previous) await removeStoredFiles(db, [previous]);
   return queries.toBlindReview(await mustLoad(db, row.id), reviewId);
+};
+
+/** Portal evaluator reports they sent their signed NDA by email; manuscript stays locked until RPDU records and verifies the copy. */
+const reportNdaEmailed = async (db, { reviewId, userId }) => {
+  const seat = await loadNdaSeat(db, reviewId);
+  if (!seat || seat.evaluator_id !== userId) throw fail(404, 'Assigned review not found.');
+  const row = await mustLoad(db, seat.detailed_proposal_id);
+  const gate = rules.canReportNdaEmailed({ proposalStatus: row.status, acceptedAt: seat.accepted_at, ndaState: ndaStateOfSeat(seat) });
+  if (!gate.ok) throw fail(409, gate.reason);
+
+  const now = new Date().toISOString();
+  const { data: updated, error } = await db.from('technical_reviews')
+    .update({ nda_reported_emailed_at: now, updated_at: now })
+    .eq('id', reviewId)
+    .or('nda_check_outcome.is.null,nda_check_outcome.eq.REJECTED')
+    .select('id');
+  if (error) throw fail(503, `Unable to record your NDA notice: ${error.message}`);
+  if (!updated?.length) throw fail(409, 'The NDA was already verified');
+  return queries.toBlindReview(await mustLoad(db, row.id), reviewId);
+};
+
+/** RPDU Staff/Head/ADMIN uploads a signed NDA received by email for either a portal or email-only seat, queuing it for verification. */
+const recordEmailedNda = async (db, { proposalId, reviewId, actorId, file }) => {
+  const seat = await loadNdaSeat(db, reviewId);
+  if (!seat || seat.detailed_proposal_id !== proposalId) throw fail(404, 'Assignment not found.');
+  const row = await mustLoad(db, seat.detailed_proposal_id);
+  const gate = rules.canRecordEmailedNda({ proposalStatus: row.status, ndaState: ndaStateOfSeat(seat) });
+  if (!gate.ok) throw fail(409, gate.reason);
+  if (!file) throw fail(400, 'Attach the signed NDA received by email.');
+
+  const previous = seat.nda_file_url && seat.nda_file_url !== rules.NDA_WAIVED_SENTINEL ? seat.nda_file_url : null;
+  const url = await storeReviewFile(db, reviewId, 0, 'nda', file);
+  const now = new Date().toISOString();
+  const { data: updated, error } = await db.from('technical_reviews')
+    .update({
+      ...(seat.accepted_at ? {} : { accepted_at: now }),
+      nda_file_url: url,
+      nda_uploaded_at: now,
+      nda_source: 'EMAIL',
+      nda_recorded_by: actorId,
+      nda_checked_at: null,
+      nda_checked_by: null,
+      nda_check_outcome: null,
+      nda_check_note: '',
+      updated_at: now,
+    })
+    .eq('id', reviewId)
+    .or('nda_check_outcome.is.null,nda_check_outcome.eq.REJECTED')
+    .select('id');
+  if (error || !updated?.length) {
+    await removeStoredFiles(db, [url]);
+    if (error) throw fail(503, `Unable to save the emailed NDA: ${error.message}`);
+    throw fail(409, 'The NDA was already verified');
+  }
+  if (previous) await removeStoredFiles(db, [previous]);
+  return queries.toRpduProposal(await mustLoad(db, row.id));
 };
 
 /** RPDU/ADMIN verifies or rejects (with a reason) the uploaded NDA of one seat. */
@@ -831,7 +982,7 @@ const postClarification = async (db, { proposalId, round, userId, role, body }) 
 
 module.exports = {
   updateAfterAihr,
-  fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, unassignEvaluator, syncSeatStatuses, reconcileRound, submitReview,
+  fail, write, appendHistory, setStatus, mustLoad, assignEvaluator, assignEmailOnlyEvaluator, unassignEvaluator, syncSeatStatuses, reconcileRound, submitReview,
   submitDetailedProposal, uploadRevision, checkRevision, checkAnonymity, setProjectPeriod, applyApprovedBudget, forwardToReo, respondToInvitation, buildActionSheet, postClarification,
-  uploadNda, checkNda, generateActionSheetFiles, saveSummary, publishSummary, resendOutcomeEmail, recordEmailReview,
+  uploadNda, reportNdaEmailed, recordEmailedNda, checkNda, generateActionSheetFiles, saveSummary, publishSummary, resendOutcomeEmail, recordEmailReview,
 };

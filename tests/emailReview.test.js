@@ -8,12 +8,27 @@ const outcomeEmail = require('../src/services/outcomeEmail');
 const NOW = Date.parse('2026-11-17T04:00:00Z');
 const valid = { recommendation: 'MINOR_MODIFICATIONS', remarks: 'Sampling plan needs a power computation.', emailMessage: ' Hello, attached is my review. ', emailReceivedAt: '2026-11-16', hasAssessmentFile: true };
 
-test('canRecordEmailReview: open round and an empty seat only; no acceptance or NDA needed', () => {
-  assert.equal(rules.canRecordEmailReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false }).ok, true);
-  assert.equal(rules.canRecordEmailReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: true }).ok, false);
+test('canRecordEmailReview: requires open round, verified NDA, and an empty seat', () => {
+  assert.equal(rules.canRecordEmailReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, ndaState: 'VERIFIED' }).ok, true);
+  assert.equal(rules.canRecordEmailReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, ndaState: 'REQUIRED' }).ok, false);
+  assert.equal(rules.canRecordEmailReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, ndaState: 'PENDING_CHECK' }).ok, false);
+  assert.equal(rules.canRecordEmailReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: false, ndaState: 'REJECTED' }).ok, false);
+  assert.equal(rules.canRecordEmailReview({ proposalStatus: 'UNDER_REVIEW', hasSubmissionThisRound: true, ndaState: 'VERIFIED' }).ok, false);
   for (const status of ['PENDING_ASSIGNMENT', 'AWAITING_SUMMARY', 'REVISION_REQUESTED', 'APPROVED', 'REJECTED']) {
-    assert.equal(rules.canRecordEmailReview({ proposalStatus: status, hasSubmissionThisRound: false }).ok, false, status);
+    assert.equal(rules.canRecordEmailReview({ proposalStatus: status, hasSubmissionThisRound: false, ndaState: 'VERIFIED' }).ok, false, status);
   }
+});
+
+test('email-only evaluator validation, NDA state, and emailed-NDA gates', () => {
+  assert.equal(rules.validateEmailOnlyEvaluator({ name: 'Dr. Ana Cruz', email: 'ANA@Example.org', affiliation: 'DOST' }).ok, true);
+  assert.equal(rules.validateEmailOnlyEvaluator({ name: 'A', email: 'bad-email' }).ok, false);
+  assert.equal(rules.ndaStateFor({ deliveryMode: 'EMAIL_ONLY', acceptedAt: null, ndaFileUrl: null }), 'REQUIRED');
+  assert.equal(rules.ndaStateFor({ deliveryMode: 'EMAIL_ONLY', acceptedAt: null, ndaFileUrl: 'https://x/nda.pdf', ndaCheckOutcome: null }), 'PENDING_CHECK');
+  assert.equal(rules.ndaStateFor({ deliveryMode: 'EMAIL_ONLY', acceptedAt: null, ndaFileUrl: 'https://x/nda.pdf', ndaCheckOutcome: 'VERIFIED' }), 'VERIFIED');
+  assert.equal(rules.canReportNdaEmailed({ proposalStatus: 'UNDER_REVIEW', acceptedAt: 't', ndaState: 'REQUIRED' }).ok, true);
+  assert.equal(rules.canReportNdaEmailed({ proposalStatus: 'UNDER_REVIEW', acceptedAt: 't', ndaState: 'VERIFIED' }).ok, false);
+  assert.equal(rules.canRecordEmailedNda({ proposalStatus: 'UNDER_REVIEW', ndaState: 'REQUIRED' }).ok, true);
+  assert.equal(rules.canRecordEmailedNda({ proposalStatus: 'UNDER_REVIEW', ndaState: 'VERIFIED' }).ok, false);
 });
 
 test('validateEmailSubmission: trims, normalises the received date, and requires the attachment', () => {
@@ -48,7 +63,11 @@ test('resolveDisclosure: both choices are forced off without an e-mailed evaluat
 // ---- query shaping ----
 
 const person = (first) => ({ first_name: first, middle_name: null, last_name: 'Doe', suffix: null });
-const seat = (id, created, submissions) => ({ id, evaluator_id: `ev-${id}`, created_at: created, status: 'PENDING', accepted_at: 't', evaluator: person(id), submissions });
+const seat = (id, created, submissions) => ({
+  id, evaluator_id: `ev-${id}`, created_at: created, status: 'PENDING', accepted_at: 't',
+  nda_file_url: 'https://x/nda.pdf', nda_check_outcome: 'VERIFIED',
+  evaluator: person(id), submissions,
+});
 const emailSub = { id: 's1', round: 1, checklist: {}, remarks: 'Needs a stronger design.', recommendation: 'MAJOR_MODIFICATIONS', assessment_file_url: 'https://x/a.pdf', action_sheet_url: 'https://x/a.pdf', submitted_at: 't', source: 'EMAIL', email_message: 'Please see attached.', email_received_at: '2026-11-16T01:00:00Z', recorded_by: 'rp-1', recorder: person('Rhea') };
 const portalSub = { ...emailSub, id: 's2', source: 'PORTAL', email_message: null, email_received_at: null, recorded_by: null, recorder: null, checklist: { objectives: { present: 'YES', pageRef: '1', comment: 'ok' } } };
 const baseRow = (summary) => ({
@@ -92,11 +111,14 @@ test('rpdu summaries carry the delivery state, the choices and whether the round
   assert.deepEqual([s.emailStatus, s.emailError, s.includeReviewAttachments, s.includeEvaluatorMessages, s.hasEmailEvaluations], ['FAILED', 'Email could not be sent.', true, false, true]);
 });
 
-test('rpdu seats say whether an e-mailed evaluation can be recorded', () => {
+test('rpdu seats say whether an e-mailed evaluation can be recorded (requires verified NDA)', () => {
   const row = baseRow(summary({}));
   row.status = 'UNDER_REVIEW'; row.current_round = 1; row.summaries = [];
   const panel = queries.toRpduProposal(row).panel;
   assert.deepEqual(panel.map((s) => s.canRecordEmail), [false, false, true]);
+
+  row.reviews[2].nda_check_outcome = null;
+  assert.equal(queries.toRpduProposal(row).panel[2].canRecordEmail, false);
 });
 
 // ---- the outcome e-mail ----

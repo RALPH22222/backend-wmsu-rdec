@@ -97,6 +97,14 @@ router.post('/my-reviews/:reviewId/nda', uploadNda, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+router.post('/my-reviews/:reviewId/nda/report-emailed', async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.reviewId)) return res.status(400).json({ success: false, message: 'Invalid review ID.' });
+    const review = await actions.reportNdaEmailed(req.db, { reviewId: req.params.reviewId, userId: req.user.id });
+    res.json({ success: true, data: await refreshDocumentUrls(req.db, review) });
+  } catch (error) { next(error); }
+});
+
 router.post('/my-reviews/:reviewId/submissions', uploadReviewSubmission, async (req, res, next) => {
   try {
     if (!uuid.test(req.params.reviewId)) return res.status(400).json({ success: false, message: 'Invalid review ID.' });

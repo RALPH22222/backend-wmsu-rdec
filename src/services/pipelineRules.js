@@ -78,6 +78,37 @@ const MAX_JUSTIFICATION = 5000;
 const isTerminal = (status) => (ALLOWED_TRANSITIONS[status] || []).length === 0;
 const canTransition = (from, to) => (ALLOWED_TRANSITIONS[from] || []).includes(to);
 
+const DELIVERY_MODES = Object.freeze(['PORTAL', 'EMAIL_ONLY']);
+const NDA_SOURCES = Object.freeze(['PORTAL', 'EMAIL']);
+const SIMPLE_EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+const validateEmailOnlyEvaluator = ({ name, email, affiliation } = {}) => {
+  const errors = [];
+  const cleanName = trimmed(name).replace(/\s+/g, ' ');
+  const cleanEmail = trimmed(email).toLowerCase();
+  const cleanAffiliation = trimmed(affiliation).replace(/\s+/g, ' ');
+  if (cleanName.length < 2 || cleanName.length > 200) errors.push('Evaluator name must be between 2 and 200 characters');
+  if (!cleanEmail || cleanEmail.length > 254 || !SIMPLE_EMAIL_RE.test(cleanEmail)) errors.push('Enter a valid evaluator email address');
+  if (cleanAffiliation.length > 200) errors.push('Affiliation or specialization must be at most 200 characters');
+  return errors.length === 0
+    ? { ok: true, value: { name: cleanName, email: cleanEmail, affiliation: cleanAffiliation } }
+    : { ok: false, errors };
+};
+
+const canAssignEmailOnlyEvaluator = ({ proposal, reviews, candidateEmail, proponentEmail }) => {
+  if (proposal.manuscriptSubmitted === false) return { ok: false, reason: 'The detailed proposal has not been submitted yet' };
+  if (isClosed(proposal.status)) return { ok: false, reason: 'Assignment is closed' };
+  if (reviews.length >= MAX_EVALUATORS_PER_PROPOSAL) return { ok: false, reason: 'Maximum of 3 evaluators already assigned' };
+  if (reviews.length >= MAX_EVALUATORS_PER_PROPOSAL - 1 && !proposal.anonymityChecked) return { ok: false, reason: ANONYMITY_GATE_REASON };
+  const email = trimmed(candidateEmail).toLowerCase();
+  if (!email) return { ok: false, reason: 'Enter a valid evaluator email address' };
+  if (proponentEmail && trimmed(proponentEmail).toLowerCase() === email) return { ok: false, reason: 'Conflict of interest: evaluator is the proponent' };
+  if (reviews.some((review) => review.email && trimmed(review.email).toLowerCase() === email)) {
+    return { ok: false, reason: 'Already assigned to this proposal' };
+  }
+  return { ok: true };
+};
+
 const canAssignEvaluator = ({ proposal, reviews, candidate, declinedEvaluatorIds = [] }) => {
   if (proposal.manuscriptSubmitted === false) return { ok: false, reason: 'The detailed proposal has not been submitted yet' };
   if (isClosed(proposal.status)) return { ok: false, reason: 'Assignment is closed' };
@@ -161,10 +192,10 @@ const MAX_EMAIL_MESSAGE = 20000;
 const SUBMISSION_SOURCES = Object.freeze(['PORTAL', 'EMAIL']);
 const EMAIL_CLOCK_TOLERANCE_MS = 5 * 60 * 1000;
 
-/** RPDU may record an e-mailed evaluation while the round is open and the seat has nothing this round. The exchange happened offline,
- *  so neither portal acceptance nor a verified NDA is required. */
-const canRecordEmailReview = ({ proposalStatus, hasSubmissionThisRound }) => {
+/** RPDU may record an e-mailed evaluation while the round is open, the seat has a verified NDA, and nothing is submitted this round. */
+const canRecordEmailReview = ({ proposalStatus, hasSubmissionThisRound, ndaState }) => {
   if (proposalStatus !== STATUS.UNDER_REVIEW) return { ok: false, reason: 'Evaluations can be recorded only while the round is open for review' };
+  if (ndaState !== NDA_STATE.VERIFIED) return { ok: false, reason: 'Verify the evaluator\'s signed NDA before recording an e-mailed evaluation' };
   if (hasSubmissionThisRound) return { ok: false, reason: 'This evaluator already has an evaluation for this round' };
   return { ok: true };
 };
@@ -290,9 +321,9 @@ const NDA_WAIVED_SENTINEL = 'waived:predates-nda-gate';
 const MAX_NDA_NOTE = 2000;
 const NDA_CHECK_OUTCOMES = Object.freeze(['VERIFIED', 'REJECTED']);
 
-/** Derives a seat's NDA state from its acceptance, uploaded scan, and RPDU's last check outcome. */
-const ndaStateFor = ({ acceptedAt, ndaFileUrl, ndaCheckOutcome } = {}) => {
-  if (!acceptedAt) return NDA_STATE.NOT_REQUIRED;
+/** Derives a seat's NDA state from its delivery mode, acceptance, uploaded scan, and RPDU's last check outcome. */
+const ndaStateFor = ({ deliveryMode = 'PORTAL', acceptedAt, ndaFileUrl, ndaCheckOutcome } = {}) => {
+  if (deliveryMode !== 'EMAIL_ONLY' && !acceptedAt) return NDA_STATE.NOT_REQUIRED;
   if (!ndaFileUrl) return NDA_STATE.REQUIRED;
   if (ndaCheckOutcome === 'VERIFIED') return NDA_STATE.VERIFIED;
   if (ndaCheckOutcome === 'REJECTED') return NDA_STATE.REJECTED;
@@ -303,6 +334,22 @@ const ndaStateFor = ({ acceptedAt, ndaFileUrl, ndaCheckOutcome } = {}) => {
 const canUploadNda = ({ proposalStatus, acceptedAt, ndaState }) => {
   if (isClosed(proposalStatus)) return { ok: false, reason: 'The review is closed' };
   if (!acceptedAt) return { ok: false, reason: 'Accept the invitation before uploading the NDA' };
+  if (ndaState === NDA_STATE.VERIFIED) return { ok: false, reason: 'The NDA was already verified' };
+  return { ok: true };
+};
+
+/** A portal evaluator may report that they sent their signed NDA by email while the seat awaits an NDA upload. */
+const canReportNdaEmailed = ({ proposalStatus, acceptedAt, ndaState }) => {
+  if (isClosed(proposalStatus)) return { ok: false, reason: 'The review is closed' };
+  if (!acceptedAt) return { ok: false, reason: 'Accept the invitation before reporting your NDA' };
+  if (ndaState === NDA_STATE.VERIFIED) return { ok: false, reason: 'The NDA was already verified' };
+  if (ndaState === NDA_STATE.PENDING_CHECK) return { ok: false, reason: 'A signed NDA is already awaiting RPDU verification' };
+  return { ok: true };
+};
+
+/** RPDU Staff/Head may upload a signed NDA received by email for any open seat whose NDA is not yet verified. */
+const canRecordEmailedNda = ({ proposalStatus, ndaState }) => {
+  if (isClosed(proposalStatus)) return { ok: false, reason: 'The review is closed' };
   if (ndaState === NDA_STATE.VERIFIED) return { ok: false, reason: 'The NDA was already verified' };
   return { ok: true };
 };
@@ -499,6 +546,7 @@ module.exports = {
   MAX_EVALUATORS_PER_PROPOSAL, INVITATION_TEMPLATE_CODE, ANONYMITY_ATTESTATION_LABEL, ANONYMITY_GATE_REASON, STATUS, ALLOWED_TRANSITIONS, RECOMMENDATIONS,
   REVIEW_STATUS_FOR_RECOMMENDATION, BLIND_LABELS, ASSESSMENT_GROUPS, ASSESSMENT_POINTS, PRESENCE_VALUES,
   MAX_PAGE_REF, MAX_COMMENT, MIN_JUSTIFICATION, MAX_JUSTIFICATION,
+  DELIVERY_MODES, NDA_SOURCES, validateEmailOnlyEvaluator, canAssignEmailOnlyEvaluator,
   isTerminal, canTransition, canAssignEvaluator, canUnassign, statusAfterAssignment, statusAfterUnassignment,
   resolveRoundOutcome, normaliseChecklist, validateSubmission, canSubmitReview, canUploadRevision,
   blindLabelFor, blindCodeFor, isRoundClosed, isPlaceholderUrl,
@@ -506,7 +554,7 @@ module.exports = {
   DECLINE_REASONS, MAX_DECLINE_NOTE, MAX_CLARIFICATION, MAX_ACTION_SHEET_COMMENT, MAX_OTHER_COMMENTS,
   canRespondToInvitation, canBuildActionSheet, canPostClarification, buildActionSheetSeed,
   validateActionSheetInput, validateDeclineInput, validateClarificationBody, countAwaitingReply, parseRound,
-  NDA_STATE, NDA_WAIVED_SENTINEL, MAX_NDA_NOTE, ndaStateFor, canUploadNda, canCheckNda, canViewManuscript, validateNdaCheckInput,
+  NDA_STATE, NDA_WAIVED_SENTINEL, MAX_NDA_NOTE, ndaStateFor, canUploadNda, canReportNdaEmailed, canRecordEmailedNda, canCheckNda, canViewManuscript, validateNdaCheckInput,
   MAX_SUMMARY_REMARKS, MAX_COVER_NOTE, canSaveSummary, canPublishSummary, validateSummaryInput, buildSummarySeed,
   canSetProjectPeriod, validateProjectPeriodInput, hasProjectPeriod,
   MAX_EMAIL_MESSAGE, SUBMISSION_SOURCES, canRecordEmailReview, parseEmailReceivedAt, validateEmailSubmission, resolveDisclosure,

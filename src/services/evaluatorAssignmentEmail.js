@@ -118,4 +118,92 @@ const sendEvaluatorAssignmentEmail = async ({ reviewId, code, title, candidate, 
   }
 };
 
-module.exports = { buildEvaluatorAssignmentEmail, sendEvaluatorAssignmentEmail };
+/** Builds plain-text and HTML email-only invitation + NDA instructions (no portal account or login link). */
+const buildEmailOnlyAssignmentEmail = ({ reviewerName, code, title }) => {
+  const greetingName = reviewerName || 'Evaluator';
+  const subject = `WMSU RDEC | Technical review invitation & NDA (${code})`;
+
+  const text = [
+    `Dear ${greetingName},`,
+    '',
+    `You have been invited as an email-only technical evaluator for a research proposal (${code}): "${title}".`,
+    '',
+    'Next steps (all by email — no portal account required):',
+    '1. Review and sign the attached Technical Reviewer Non-Disclosure Undertaking (.docx).',
+    '2. Reply to this email with a PDF or clear photo of your signed NDA.',
+    '3. Once RPDU verifies receipt of your signed NDA, we will email you the blinded proposal manuscript and Proposal Assessment Form.',
+    '',
+    'Double-blind protocol: proponent identities remain hidden and your identity is shown only as an evaluator label.',
+    '',
+    'Respectfully,',
+    'Research Project Development Unit',
+    'Research Development and Evaluation Center',
+    'Western Mindanao State University',
+  ].join('\n');
+
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Technical review invitation</title></head>
+<body style="margin:0;padding:0;background:#f5f5f4;color:#17202d;font-family:Arial,Helvetica,sans-serif;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f5f4;"><tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;background:#ffffff;">
+<tr><td style="padding:28px 24px;background:#8b1026;color:#ffffff;"><p style="margin:0 0 8px;font-size:16px;font-weight:bold;">Western Mindanao State University</p><p style="margin:0;font-size:13px;line-height:1.6;">Research Development and Evaluation Center<br>Research Project Development Unit</p></td></tr>
+<tr><td style="padding:28px 24px;font-size:15px;line-height:1.7;overflow-wrap:anywhere;word-break:break-word;">
+<h1 style="margin:0 0 8px;font-size:22px;line-height:1.3;color:#17202d;">Technical review invitation (email-only)</h1>
+<p style="margin:0 0 18px;font-size:13px;color:#475569;">${escapeHtml(code)}</p>
+<p style="margin:0 0 16px;">Dear ${escapeHtml(greetingName)},</p>
+<p style="margin:0 0 16px;">You have been invited to evaluate <strong>${escapeHtml(title)}</strong> by email. No portal account is required.</p>
+<div style="margin:0 0 20px;padding:16px 18px;background:#f8fafc;border-left:3px solid #C8102E;">
+<p style="margin:0 0 8px;font-size:14px;font-weight:bold;color:#17202d;">How to proceed by email</p>
+<ol style="margin:0;padding-left:18px;font-size:14px;line-height:1.6;color:#334155;">
+<li>Sign the attached <strong>Non-Disclosure Undertaking (.docx)</strong>.</li>
+<li>Reply by email with a PDF or clear photo of your signed NDA.</li>
+<li>Once RPDU verifies your signed NDA, we will email you the blinded proposal manuscript and Proposal Assessment Form.</li>
+</ol>
+</div>
+<p style="margin:0 0 24px;font-size:13px;color:#475569;">Double-blind protocol: proponent identities remain hidden and your identity is shown only as an evaluator label.</p>
+<p style="margin:0;">Respectfully,<br><strong>Research Project Development Unit</strong><br>Western Mindanao State University</p>
+</td></tr></table></td></tr></table></body></html>`;
+
+  return { subject, text, html };
+};
+
+/** Sends email-only invitation + NDA .docx attachment without portal links; never throws. */
+const sendEmailOnlyAssignmentEmail = async ({ reviewId, code, title, reviewerName, email } = {}, deps = defaults) => {
+  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!validEmail(cleanEmail)) {
+    return { status: 'SKIPPED', warning: null };
+  }
+  if (!deps.emailConfigured()) {
+    return {
+      status: 'NOT_CONFIGURED',
+      warning: 'Email-only evaluator assigned, but SMTP email delivery is not configured — download and email the NDA template manually.',
+    };
+  }
+
+  const displayName = (reviewerName || '').trim() || cleanEmail;
+  try {
+    const ndaBuffer = await deps.renderNda({ code, title, reviewerName: displayName, date: deps.manilaDate() });
+    const filename = deps.fileNameForNda(code);
+    const mail = buildEmailOnlyAssignmentEmail({ reviewerName: displayName, code, title });
+
+    await deps.sendNotificationEmail({
+      recipient: { name: displayName, email: cleanEmail },
+      ...mail,
+      attachments: [{ filename, content: ndaBuffer }],
+      idempotencyKey: `email-only-evaluator-assignment-${reviewId}`,
+    });
+    return { status: 'SENT', warning: null };
+  } catch (error) {
+    console.warn(`[email-only assignment email] failed for review ${reviewId}: ${error?.message || 'unknown error'}`);
+    return {
+      status: 'FAILED',
+      warning: 'Email-only evaluator assigned, but the NDA email could not be sent — download and email the NDA template manually.',
+    };
+  }
+};
+
+module.exports = {
+  buildEvaluatorAssignmentEmail,
+  sendEvaluatorAssignmentEmail,
+  buildEmailOnlyAssignmentEmail,
+  sendEmailOnlyAssignmentEmail,
+};

@@ -4,6 +4,7 @@ const { CODES } = require('./letterTemplates');
 const { listEvaluatorProfiles, toEvaluatorProfile } = require('./evaluatorProfiles');
 const { temporaryAccountState } = require('./temporaryEvaluators');
 const { assessmentFormFor, canSetFundingClassification } = require('./fundingClassification');
+const { researchAgendaList } = require('./researchAgendas');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
@@ -17,17 +18,18 @@ const GRAPH_SELECT = `
   id, concept_proposal_id, external_funding_request_id, technical_started_at, proponent_id, detailed_file_url, submitted_at, updated_at, status, current_round, funding_classification,
   external:external_funding_requests!detailed_proposals_external_funding_request_id_fkey(id,title,cleared_at,letters:official_letters(id,template_code,reviewIds:template_variables->reviewIds)),
   versions:proposal_manuscript_versions(id,version_number,stage,file_url,submitted_at,submitted_by),
-  concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, proposed_budget, screening:preliminary_screenings(decision), aihr:aihr_results(verdict,presented_on,remarks,scoresheet_file_url,logged_at), en_banc:en_banc_decisions(outcome), letters:official_letters(id, template_code, reviewIds:template_variables->reviewIds)),
+  concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(id, title, proposed_budget, research_agenda, research_agendas, custom_research_agenda, screening:preliminary_screenings(decision), aihr:aihr_results(verdict,presented_on,remarks,scoresheet_file_url,logged_at), en_banc:en_banc_decisions(outcome), letters:official_letters(id, template_code, reviewIds:template_variables->reviewIds)),
   anonymity_attested_at, anonymity_checked_by, anonymity_checked_at,
   anonymity_checker:users!detailed_proposals_anonymity_checked_by_fkey(first_name, middle_name, last_name, suffix),
   implementation_start, duration_months, implementation_end, duration_set_by, duration_set_at,
   duration_setter:users!detailed_proposals_duration_set_by_fkey(first_name, middle_name, last_name, suffix),
   contract:professional_service_contracts(id, is_notarized),
-  proponent:users!detailed_proposals_proponent_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
-  reviews:technical_reviews(id, evaluator_id, assigned_by, status, assessment_file_url, action_sheet_url, accepted_at, created_at, updated_at,
-    nda_file_url, nda_uploaded_at, nda_checked_at, nda_checked_by, nda_check_outcome, nda_check_note,
+  proponent:users!detailed_proposals_proponent_id_fkey(id, email, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
+  reviews:technical_reviews(id, evaluator_id, delivery_mode, external_evaluator_name, external_evaluator_email, external_evaluator_affiliation, assigned_by, status, assessment_file_url, action_sheet_url, accepted_at, created_at, updated_at,
+    nda_file_url, nda_uploaded_at, nda_reported_emailed_at, nda_source, nda_recorded_by, nda_checked_at, nda_checked_by, nda_check_outcome, nda_check_note,
     nda_checker:users!technical_reviews_nda_checked_by_fkey(first_name, middle_name, last_name, suffix),
-    evaluator:users!technical_reviews_evaluator_id_fkey(id, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
+    nda_recorder:users!technical_reviews_nda_recorded_by_fkey(first_name, middle_name, last_name, suffix),
+    evaluator:users!technical_reviews_evaluator_id_fkey(id, email, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
     submissions:technical_review_submissions(id, round, checklist, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at, source, email_message, email_received_at, recorded_by,
       recorder:users!technical_review_submissions_recorded_by_fkey(first_name, middle_name, last_name, suffix))),
   revisions:proposal_revisions(id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, proponent_notes, submitted_at, anonymity_attested_at, checked_by, checked_at, check_note,
@@ -75,6 +77,7 @@ const listEvaluators = async (db, { includeTempCredentials = false } = {}) => {
   const load = new Map();
   const totals = new Map();
   for (const review of reviews || []) {
+    if (!review.evaluator_id) continue;
     totals.set(review.evaluator_id, (totals.get(review.evaluator_id) || 0) + 1);
     if (!rules.isClosed(one(review.proposal)?.status)) load.set(review.evaluator_id, (load.get(review.evaluator_id) || 0) + 1);
   }
@@ -248,15 +251,33 @@ const base = (row) => ({
 // The waived sentinel marks a seat accepted before the NDA gate: it counts as VERIFIED but has no file, and the raw string never leaves the server.
 // Evaluators see the RPDU note only on a rejection and never who checked; RPDU sees the checker, the outcome and whether it can check now.
 const ndaOf = (review, row, { forEvaluator }) => {
+  const deliveryMode = review.delivery_mode === 'EMAIL_ONLY' ? 'EMAIL_ONLY' : 'PORTAL';
   const fileUrl = review.nda_file_url === rules.NDA_WAIVED_SENTINEL ? null : (review.nda_file_url || null);
-  const state = rules.ndaStateFor({ acceptedAt: review.accepted_at, ndaFileUrl: review.nda_file_url, ndaCheckOutcome: review.nda_check_outcome });
-  const shared = { state, fileUrl, uploadedAt: review.nda_uploaded_at || null, checkedAt: review.nda_checked_at || null };
+  const state = rules.ndaStateFor({ deliveryMode, acceptedAt: review.accepted_at, ndaFileUrl: review.nda_file_url, ndaCheckOutcome: review.nda_check_outcome });
+  const shared = {
+    state,
+    fileUrl,
+    uploadedAt: review.nda_uploaded_at || null,
+    checkedAt: review.nda_checked_at || null,
+    reportedEmailedAt: review.nda_reported_emailed_at || null,
+    source: review.nda_source === 'EMAIL' ? 'EMAIL' : 'PORTAL',
+  };
   if (forEvaluator) {
-    return { ...shared, note: state === rules.NDA_STATE.REJECTED ? (review.nda_check_note || '') : '', canUpload: rules.canUploadNda({ proposalStatus: row.status, acceptedAt: review.accepted_at, ndaState: state }).ok };
+    return {
+      ...shared,
+      note: state === rules.NDA_STATE.REJECTED ? (review.nda_check_note || '') : '',
+      canUpload: rules.canUploadNda({ proposalStatus: row.status, acceptedAt: review.accepted_at, ndaState: state }).ok,
+      canReportEmailed: rules.canReportNdaEmailed({ proposalStatus: row.status, acceptedAt: review.accepted_at, ndaState: state }).ok,
+    };
   }
   return {
-    ...shared, checkedBy: fullName(one(review.nda_checker)) || null, outcome: review.nda_check_outcome || null, note: review.nda_check_note || '',
+    ...shared,
+    checkedBy: fullName(one(review.nda_checker)) || null,
+    recordedBy: fullName(one(review.nda_recorder)) || null,
+    outcome: review.nda_check_outcome || null,
+    note: review.nda_check_note || '',
     canCheck: rules.canCheckNda({ proposalStatus: row.status, ndaState: state }).ok,
+    canRecordEmailed: rules.canRecordEmailedNda({ proposalStatus: row.status, ndaState: state }).ok,
   };
 };
 
@@ -274,12 +295,20 @@ const contractNotarizedOf = (row) => Boolean(one(row.contract)?.is_notarized);
 const toRpduProposal = (row) => {
   const panel = sortedReviews(row).map((review) => {
     const submissions = submissionsOf(review, true);
+    const deliveryMode = review.delivery_mode === 'EMAIL_ONLY' ? 'EMAIL_ONLY' : 'PORTAL';
+    const nda = ndaOf(review, row, { forEvaluator: false });
+    const evaluator = one(review.evaluator);
     return {
-      canRecordEmail: rules.canRecordEmailReview({ proposalStatus: row.status, hasSubmissionThisRound: submissions.some((s) => s.round === row.current_round) }).ok,
-      id: review.id, evaluatorId: review.evaluator_id, evaluatorName: fullName(one(review.evaluator)) || 'Evaluator', department: departmentOf(one(review.evaluator)),
+      deliveryMode,
+      canRecordEmail: rules.canRecordEmailReview({ proposalStatus: row.status, hasSubmissionThisRound: submissions.some((s) => s.round === row.current_round), ndaState: nda.state }).ok,
+      id: review.id,
+      evaluatorId: review.evaluator_id || null,
+      evaluatorName: deliveryMode === 'EMAIL_ONLY' ? (review.external_evaluator_name || 'Email-only evaluator') : (fullName(evaluator) || 'Evaluator'),
+      evaluatorEmail: deliveryMode === 'EMAIL_ONLY' ? (review.external_evaluator_email || null) : (evaluator?.email || null),
+      department: deliveryMode === 'EMAIL_ONLY' ? (review.external_evaluator_affiliation || '') : departmentOf(evaluator),
       blindLabel: review.blindLabel, status: review.status, assessmentFileUrl: review.assessment_file_url, actionSheetUrl: review.action_sheet_url,
       assignedAt: review.created_at, acceptedAt: review.accepted_at || null, canRemove: rules.canUnassign({ proposalStatus: row.status, submissionCount: submissions.length, invitationIssued: invitationIssuedFor(row, review.id) }).ok, submissions,
-      nda: ndaOf(review, row, { forEvaluator: false }),
+      nda,
     };
   });
   const revisions = revisionsOf(row, true);
@@ -306,7 +335,9 @@ const toRpduProposal = (row) => {
     canSetFundingClassification: canSetFundingClassification(row),
     externalFundingRequestId: row.external_funding_request_id || null,
     manuscriptVersions: manuscriptVersions(row),
-    conceptProposalId: row.concept_proposal_id, updatedAt: row.updated_at,
+    conceptProposalId: row.concept_proposal_id,
+    researchAgendas: researchAgendaList(one(row.concept)),
+    updatedAt: row.updated_at,
     proponent: { id: row.proponent_id, name: fullName(one(row.proponent)) || 'Unknown proponent', department: departmentOf(one(row.proponent)) },
     panel,
     anonymity: anonymityOf(row, true),
