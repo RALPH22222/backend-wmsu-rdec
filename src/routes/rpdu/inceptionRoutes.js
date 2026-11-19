@@ -117,6 +117,27 @@ router.use(async (req, res, next) => {
   }
 });
 
+const normalizeSpecialOrderStatus = (raw) => {
+  if (raw === 'approved' || raw === 'so_issued') return 'approved';
+  if (raw === 'forwarded_to_op') return 'forwarded_to_op';
+  return 'pending_request';
+};
+
+const resolveMeetingStatusFromSo = (specialOrderStatus, rawStatus, hasMinutesDoc = false, presentCount = 0) => {
+  if (rawStatus === 'cancelled') return 'cancelled';
+  const normalizedSo = normalizeSpecialOrderStatus(specialOrderStatus);
+  if (normalizedSo !== 'approved') {
+    return 'not_scheduled';
+  }
+  if (rawStatus === 'completed' && hasMinutesDoc && presentCount > 0) {
+    return 'completed';
+  }
+  if (rawStatus === 'rescheduled') {
+    return 'rescheduled';
+  }
+  return 'scheduled';
+};
+
 /**
  * Normalizes a database row from project_implementations into frontend InceptionMeeting object
  */
@@ -211,14 +232,17 @@ const formatMeeting = (row) => {
 
   const rollCall = buildDefaultRollCall(baseMeeting);
   const attendanceSummary = summarizeRollCall(rollCall);
-  const rawStatus = baseMeeting.status;
-  const effectiveStatus =
-    rawStatus === 'completed' && (!hasMinutesDoc || attendanceSummary.present === 0)
-      ? 'scheduled'
-      : rawStatus;
+  const normalizedSoStatus = normalizeSpecialOrderStatus(baseMeeting.specialOrderStatus);
+  const effectiveStatus = resolveMeetingStatusFromSo(
+    normalizedSoStatus,
+    baseMeeting.status,
+    hasMinutesDoc,
+    attendanceSummary.present
+  );
 
   return {
     ...baseMeeting,
+    specialOrderStatus: normalizedSoStatus,
     status: effectiveStatus,
     completedDate: effectiveStatus === 'completed' ? baseMeeting.completedDate : '',
     attendees: rollCall.map((r) => (r.name ? `${r.role} (${r.name})` : r.role)),
@@ -539,17 +563,22 @@ const createMeetingHandler = async (req, res, next) => {
       resolutionsSummary: typeof resolutionsSummary === 'string' ? resolutionsSummary.trim() : '',
       notes: typeof notes === 'string' ? notes.trim() : '',
       minutesPdf: minutesPdf || null,
-      specialOrderStatus: specialOrderStatus || 'pending_request',
+      specialOrderStatus: normalizeSpecialOrderStatus(specialOrderStatus),
       specialOrderNumber: (specialOrderNumber || '').trim(),
       specialOrderDate: meetingDate,
-      status: status || 'scheduled',
+      status: resolveMeetingStatusFromSo(
+        specialOrderStatus,
+        status,
+        Boolean(minutesPdf && minutesPdf.name),
+        summarizeRollCall(initialRollCall).present
+      ),
       updatedAt: new Date().toISOString(),
     };
 
     const { data, error } = await db.from('project_implementations').upsert({
       detailed_proposal_id: detailedProposalId,
       inception_meeting_date: isoDate,
-      status: status || 'scheduled',
+      status: meta.status,
       special_order_file_url: JSON.stringify(meta),
     }, { onConflict: 'detailed_proposal_id' }).select(`
       id,
@@ -660,14 +689,21 @@ const updateMeetingHandler = async (req, res, next) => {
     if (resolutionsSummary !== undefined) meta.resolutionsSummary = String(resolutionsSummary).trim();
     if (notes !== undefined) meta.notes = String(notes).trim();
     if (minutesPdf !== undefined) meta.minutesPdf = minutesPdf;
-    if (specialOrderStatus) meta.specialOrderStatus = specialOrderStatus;
+    if (specialOrderStatus) meta.specialOrderStatus = normalizeSpecialOrderStatus(specialOrderStatus);
     if (specialOrderNumber !== undefined) meta.specialOrderNumber = specialOrderNumber.trim();
     if (status) meta.status = status;
     if (completedDate !== undefined) meta.completedDate = completedDate;
+    const resolvedMetaStatus = resolveMeetingStatusFromSo(
+      meta.specialOrderStatus,
+      meta.status || existing.status,
+      Boolean(meta.minutesPdf && meta.minutesPdf.name),
+      summarizeRollCall(buildDefaultRollCall(meta)).present
+    );
+    meta.status = resolvedMetaStatus;
     meta.updatedAt = new Date().toISOString();
 
     const updates = {
-      status: status || existing.status,
+      status: resolvedMetaStatus,
       special_order_file_url: JSON.stringify(meta),
     };
     if (meetingDate && meetingTime) {
@@ -1102,18 +1138,26 @@ const updateSpecialOrderHandler = async (req, res, next) => {
     if (!uuidRegex.test(id)) throw fail(400, 'Invalid meeting ID format.');
 
     const { data: existing, error: fetchErr } = await db.from('project_implementations')
-      .select('special_order_file_url').eq('id', id).maybeSingle();
+      .select('special_order_file_url,status').eq('id', id).maybeSingle();
     if (fetchErr || !existing) throw fail(404, 'Inception meeting not found.');
 
     let meta = {};
     try { meta = JSON.parse(existing.special_order_file_url || '{}'); } catch { meta = {}; }
 
-    if (specialOrderStatus) meta.specialOrderStatus = specialOrderStatus;
+    if (specialOrderStatus) meta.specialOrderStatus = normalizeSpecialOrderStatus(specialOrderStatus);
     if (specialOrderNumber !== undefined) meta.specialOrderNumber = specialOrderNumber.trim();
+    const resolvedSoMeetingStatus = resolveMeetingStatusFromSo(
+      meta.specialOrderStatus,
+      meta.status || existing.status,
+      Boolean(meta.minutesPdf && meta.minutesPdf.name),
+      summarizeRollCall(buildDefaultRollCall(meta)).present
+    );
+    meta.status = resolvedSoMeetingStatus;
     meta.updatedAt = new Date().toISOString();
 
     const { data: updated, error: updateErr } = await db.from('project_implementations')
       .update({
+        status: resolvedSoMeetingStatus,
         special_order_file_url: JSON.stringify(meta),
       })
       .eq('id', id)

@@ -176,7 +176,7 @@ const buildProponent11StepTracker = (proposal) => {
   const contractNotarized = contract?.is_notarized === true;
   const inceptionCompleted = implementation?.status === 'completed';
   const specialOrderStatus = implMeta.specialOrderStatus || 'pending_request';
-  const soIssued = specialOrderStatus === 'so_issued';
+  const soIssued = specialOrderStatus === 'so_issued' || specialOrderStatus === 'approved';
 
   // Step 1 & 2 are always complete for an existing concept proposal.
   const step1 = {
