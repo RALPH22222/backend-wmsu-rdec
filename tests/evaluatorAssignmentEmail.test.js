@@ -29,7 +29,7 @@ test('buildEvaluatorAssignmentEmail includes portal access instructions, blind c
   assert.ok(permanent.text.includes('elena@wmsu.edu.ph'));
   assert.ok(permanent.text.includes('http://localhost:5173/evaluator/reviews/rev-1'));
   assert.ok(permanent.html.includes('Non-Disclosure Undertaking'));
-  assert.equal(permanent.text.includes('24 hours'), false);
+  assert.ok(permanent.text.includes('12 hours'));
 
   const temporary = buildEvaluatorAssignmentEmail({
     reviewerName: 'Temp Eval',
@@ -40,8 +40,8 @@ test('buildEvaluatorAssignmentEmail includes portal access instructions, blind c
     loginUrl: 'http://localhost:5173/login',
     isTemporary: true,
   });
-  assert.ok(temporary.text.includes('24 hours'));
-  assert.ok(temporary.html.includes('24 hours'));
+  assert.ok(temporary.text.includes('12 hours'));
+  assert.ok(temporary.html.includes('12 hours'));
 });
 
 test('sendEvaluatorAssignmentEmail renders and attaches the pre-filled NDA .docx and reports warnings on failures without throwing', async () => {

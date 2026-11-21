@@ -159,6 +159,22 @@ router.post('/evaluators/:id/reopen', requireRpduHead, temporaryEvaluatorReopenL
   } catch (error) { next(error); }
 });
 
+router.post('/evaluators/:id/deactivate', requireRpduHead, temporaryEvaluatorReopenLimiter, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'evaluator ID');
+    const result = await temporaryEvaluators.deactivateEvaluator(req.db, req.params.id);
+    res.json({ success: true, data: result });
+  } catch (error) { next(error); }
+});
+
+router.post('/evaluators/:id/reactivate', requireRpduHead, temporaryEvaluatorReopenLimiter, async (req, res, next) => {
+  try {
+    if (!uuid.test(req.params.id)) return badId(res, 'evaluator ID');
+    const result = await temporaryEvaluators.reactivateEvaluator(req.db, req.params.id);
+    res.json({ success: true, data: result });
+  } catch (error) { next(error); }
+});
+
 router.post('/proposals/:id/reviews/:reviewId/invitation', async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id) || !uuid.test(req.params.reviewId)) return badId(res);

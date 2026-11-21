@@ -12,7 +12,7 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const one = (value) => (Array.isArray(value) ? value[0] : value) || null;
 const fullName = (person) => (person ? [person.first_name, person.middle_name, person.last_name, person.suffix].filter(Boolean).join(' ') : '');
-const CLOSE_DELAY_MS = 24 * 60 * 60 * 1000;
+const CLOSE_DELAY_MS = 12 * 60 * 60 * 1000;
 const INVITE_TTL_MS = 5 * 60 * 1000;
 const EMAIL_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{20,128}$/;
@@ -52,10 +52,19 @@ const isValidEmail = (raw) => {
 };
 
 const temporaryAccountState = (person, nowMs = Date.now()) => {
+  const closesAt = person?.evaluator_closes_at || null;
   if (!person?.is_temporary_evaluator) {
+    if (closesAt) {
+      const closeMs = Date.parse(closesAt);
+      if (Number.isFinite(closeMs) && nowMs >= closeMs) {
+        return { isTemporary: false, status: 'DEACTIVATED', closesAt, reopenedAt: null };
+      }
+      if (Number.isFinite(closeMs)) {
+        return { isTemporary: false, status: 'CLOSING_SOON', closesAt, reopenedAt: null };
+      }
+    }
     return { isTemporary: false, status: 'PERMANENT', closesAt: null, reopenedAt: null };
   }
-  const closesAt = person.evaluator_closes_at || null;
   const reopenedAt = person.evaluator_reopened_at || null;
   if (closesAt) {
     const closeMs = Date.parse(closesAt);
@@ -71,10 +80,12 @@ const temporaryAccountState = (person, nowMs = Date.now()) => {
 
 const isTemporaryEvaluatorClosed = (person, nowMs = Date.now()) => {
   const { status } = temporaryAccountState(person, nowMs);
-  return status === 'CLOSED' || status === 'REOPEN_PENDING';
+  return status === 'CLOSED' || status === 'REOPEN_PENDING' || status === 'DEACTIVATED';
 };
 
-const CLOSED_ACCOUNT_MESSAGE = 'Your temporary evaluator account has been closed 24 hours after evaluation completion. Ask the RPDU Head to reopen it and assign a proposal.';
+const CLOSED_ACCOUNT_MESSAGE = 'Your temporary evaluator account has been deactivated 12 hours after evaluation completion. Ask the RPDU Head to reactivate your account.';
+const DEACTIVATED_ACCOUNT_MESSAGE = 'Your evaluator account has been deactivated. Ask the RPDU Head to reactivate your account.';
+const evaluatorClosedMessage = (person) => (person?.is_temporary_evaluator ? CLOSED_ACCOUNT_MESSAGE : DEACTIVATED_ACCOUNT_MESSAGE);
 
 const normalizeSpecializations = (raw) => {
   const items = Array.isArray(raw)
@@ -263,6 +274,9 @@ const createTemporaryEvaluatorAccount = async (db, { firstName, middleInitial, l
       createdAt: person.created_at || nowIso,
       activeLoad: 0,
       totalProposals: 0,
+      pendingEvaluations: 0,
+      completedEvaluations: 0,
+      remainingProposals: [],
       ...toEvaluatorProfile(profile),
       isTemporary: true,
       accountStatus: 'ACTIVE',
@@ -305,7 +319,7 @@ const buildEvaluatorInvitationEmail = ({ email, link, expiresAt }) => {
     link,
     '',
     ...(expiresLabel ? [`This invitation link expires on ${expiresLabel} (Philippine time).`, ''] : []),
-    'Please note: Once all evaluations assigned to your account are submitted, the temporary account automatically closes after 24 hours unless reopened by RPDU.',
+    'Please note: Once all evaluations assigned to your account are submitted and no proposals remain, the account automatically deactivates after 12 hours unless reactivated by RPDU.',
     '',
     'Respectfully,',
     'Research Project Development Unit',
@@ -326,7 +340,7 @@ const buildEvaluatorInvitationEmail = ({ email, link, expiresAt }) => {
 <p style="margin:0 0 24px;"><a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 20px;background:#C8102E;color:#ffffff;text-decoration:none;font-weight:bold;">Set up evaluator account</a></p>
 <p style="margin:0 0 16px;font-size:13px;color:#475569;">Or copy and open this link: ${escapeHtml(link)}</p>
 ${expiresLabel ? `<p style="margin:0 0 16px;font-size:13px;color:#475569;">This single-use link expires on <strong>${escapeHtml(expiresLabel)}</strong> (Philippine time).</p>` : ''}
-<p style="margin:0 0 24px;font-size:13px;color:#475569;">Your temporary account will automatically close 24 hours after all assigned evaluations are submitted, unless reopened by RPDU.</p>
+<p style="margin:0 0 24px;font-size:13px;color:#475569;">Once all assigned evaluations are submitted and no proposals remain, your evaluator account will automatically deactivate after 12 hours unless reactivated by RPDU.</p>
 <p style="margin:0;">Respectfully,<br><strong>Research Project Development Unit</strong><br>Western Mindanao State University</p>
 </td></tr></table></td></tr></table></body></html>`;
 
@@ -521,27 +535,76 @@ const completeTemporaryEvaluatorInvitation = async (db, { token, body } = {}, no
   return { evaluator, email: evaluator.email };
 };
 
-const countPendingEvaluatorWork = async (db, evaluatorId) => {
-  const { data: reviews, error } = await db.from('technical_reviews')
-    .select('id, detailed_proposal_id, proposal:detailed_proposals!technical_reviews_detailed_proposal_id_fkey(status, current_round), submissions:technical_review_submissions(round)')
-    .eq('evaluator_id', evaluatorId);
-  if (error) throw fail(503, `Unable to read evaluator workload: ${error.message}`);
+const EVALUATOR_REVIEWS_SELECT = 'id, evaluator_id, detailed_proposal_id, proposal:detailed_proposals!technical_reviews_detailed_proposal_id_fkey(id, status, current_round, concept:concept_proposals!detailed_proposals_concept_proposal_id_fkey(title), external:external_funding_requests!detailed_proposals_external_funding_request_id_fkey(title)), submissions:technical_review_submissions(round)';
+
+const summarizeEvaluatorReviews = (reviews = []) => {
   let pendingCount = 0;
+  let completedCount = 0;
   let submittedCount = 0;
   let activeLoad = 0;
+  const remainingProposals = [];
   const totalProposals = (reviews || []).length;
   for (const review of reviews || []) {
     const proposal = one(review.proposal);
     const submissions = Array.isArray(review.submissions) ? review.submissions : [];
     submittedCount += submissions.length;
-    if (!proposal || rules.isClosed(proposal.status)) continue;
+    if (!proposal || rules.isClosed(proposal.status)) {
+      completedCount += 1;
+      continue;
+    }
     activeLoad += 1;
     const round = Number(proposal.current_round || 1);
     const hasCurrentSubmission = submissions.some((s) => Number(s.round) === round);
-    if (!hasCurrentSubmission) pendingCount += 1;
+    if (!hasCurrentSubmission) {
+      pendingCount += 1;
+      remainingProposals.push({
+        id: proposal.id || review.detailed_proposal_id || review.id || '',
+        title: one(proposal.concept)?.title || one(proposal.external)?.title || 'Assigned research proposal',
+        status: proposal.status || 'UNDER_REVIEW',
+        currentRound: round,
+      });
+    } else {
+      completedCount += 1;
+    }
   }
-  return { pendingCount, submittedCount, activeLoad, totalProposals };
+  return { pendingCount, completedCount, submittedCount, activeLoad, totalProposals, remainingProposals };
 };
+
+const countPendingEvaluatorWork = async (db, evaluatorId) => {
+  const { data: reviews, error } = await db.from('technical_reviews')
+    .select(EVALUATOR_REVIEWS_SELECT)
+    .eq('evaluator_id', evaluatorId);
+  if (error) throw fail(503, `Unable to read evaluator workload: ${error.message}`);
+  return summarizeEvaluatorReviews(reviews || []);
+};
+
+const formatEvaluatorRosterItem = ({ person, profile, workload, state, includeTempCredentials = true }) => ({
+  id: person.id,
+  name: fullName(person),
+  email: person.email,
+  department: one(person.departments)?.name || person.college_department || '',
+  ...(person.created_at ? { createdAt: person.created_at } : {}),
+  activeLoad: workload.activeLoad,
+  totalProposals: workload.totalProposals,
+  pendingEvaluations: workload.pendingCount,
+  completedEvaluations: workload.completedCount,
+  remainingProposals: workload.remainingProposals,
+  ...toEvaluatorProfile(profile),
+  ...(state.isTemporary ? {
+    isTemporary: true,
+    accountStatus: state.status,
+    closesAt: state.closesAt,
+    reopenedAt: state.reopenedAt,
+    ...(includeTempCredentials && person.evaluator_temp_password ? { temporaryPassword: person.evaluator_temp_password } : {}),
+  } : state.status === 'DEACTIVATED' || state.status === 'CLOSING_SOON' ? {
+    isTemporary: false,
+    accountStatus: state.status,
+    closesAt: state.closesAt,
+    reopenedAt: null,
+  } : {
+    accountStatus: 'PERMANENT',
+  }),
+});
 
 const syncAfterEvaluationChange = async (db, evaluatorId, now = new Date()) => {
   if (!evaluatorId) return null;
@@ -549,8 +612,8 @@ const syncAfterEvaluationChange = async (db, evaluatorId, now = new Date()) => {
     .select('id, role, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at')
     .eq('id', evaluatorId)
     .maybeSingle();
-  if (error) throw fail(503, `Unable to verify temporary evaluator status: ${error.message}`);
-  if (!person || person.role !== 'EVALUATOR' || !person.is_temporary_evaluator) return null;
+  if (error) throw fail(503, `Unable to verify evaluator status: ${error.message}`);
+  if (!person || person.role !== 'EVALUATOR') return null;
 
   const { pendingCount, submittedCount } = await countPendingEvaluatorWork(db, evaluatorId);
   if (pendingCount === 0 && submittedCount > 0) {
@@ -558,7 +621,7 @@ const syncAfterEvaluationChange = async (db, evaluatorId, now = new Date()) => {
     const { error: updateError } = await db.from('users')
       .update({ evaluator_closes_at: closesAt, evaluator_reopened_at: null })
       .eq('id', evaluatorId);
-    if (updateError) throw fail(503, `Unable to schedule temporary evaluator closure: ${updateError.message}`);
+    if (updateError) throw fail(503, `Unable to schedule evaluator deactivation: ${updateError.message}`);
     return { evaluator_closes_at: closesAt };
   }
   return null;
@@ -569,8 +632,8 @@ const activateForProposalAssignment = async (db, evaluatorId) => {
   const { error } = await db.from('users')
     .update({ evaluator_closes_at: null, evaluator_reopened_at: null })
     .eq('id', evaluatorId)
-    .eq('is_temporary_evaluator', true);
-  if (error) throw fail(503, `Unable to activate temporary evaluator account: ${error.message}`);
+    .eq('role', 'EVALUATOR');
+  if (error) throw fail(503, `Unable to activate evaluator account: ${error.message}`);
 };
 
 const reopenTemporaryEvaluator = async (db, evaluatorId, now = new Date()) => {
@@ -591,8 +654,8 @@ const reopenTemporaryEvaluator = async (db, evaluatorId, now = new Date()) => {
     throw fail(409, 'This temporary evaluator account is still active.');
   }
 
-  const { pendingCount, activeLoad, totalProposals } = await countPendingEvaluatorWork(db, evaluatorId);
-  const patch = pendingCount > 0
+  const workload = await countPendingEvaluatorWork(db, evaluatorId);
+  const patch = workload.pendingCount > 0
     ? { evaluator_closes_at: null, evaluator_reopened_at: null }
     : { evaluator_reopened_at: now.toISOString() };
 
@@ -606,22 +669,68 @@ const reopenTemporaryEvaluator = async (db, evaluatorId, now = new Date()) => {
 
   const updatedState = temporaryAccountState({ ...person, ...patch }, now.getTime());
   return {
-    activatedImmediately: pendingCount > 0,
-    evaluator: {
-      id: person.id,
-      name: fullName(person),
-      email: person.email,
-      department: one(person.departments)?.name || person.college_department || '',
-      ...(person.created_at ? { createdAt: person.created_at } : {}),
-      activeLoad,
-      totalProposals,
-      ...toEvaluatorProfile(profile),
-      isTemporary: true,
-      accountStatus: updatedState.status,
-      closesAt: updatedState.closesAt,
-      reopenedAt: updatedState.reopenedAt,
-      ...(person.evaluator_temp_password ? { temporaryPassword: person.evaluator_temp_password } : {}),
-    },
+    activatedImmediately: workload.pendingCount > 0,
+    evaluator: formatEvaluatorRosterItem({ person: { ...person, ...patch }, profile, workload, state: updatedState, includeTempCredentials: true }),
+  };
+};
+
+const deactivateEvaluator = async (db, evaluatorId, now = new Date()) => {
+  if (!uuid.test(evaluatorId)) throw fail(400, 'Invalid evaluator ID.');
+  const { data: person, error } = await db.from('users')
+    .select('id, role, first_name, middle_name, last_name, suffix, email, college_department, created_at, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at, evaluator_temp_password, departments:department_id(name)')
+    .eq('id', evaluatorId)
+    .maybeSingle();
+  if (error) throw fail(503, `Unable to read evaluator account: ${error.message}`);
+  if (!person || person.role !== 'EVALUATOR') throw fail(404, 'Evaluator account not found.');
+
+  const currentState = temporaryAccountState(person, now.getTime());
+  if (currentState.status === 'DEACTIVATED' || currentState.status === 'CLOSED') {
+    throw fail(409, 'This evaluator account is already deactivated.');
+  }
+
+  const patch = { evaluator_closes_at: now.toISOString(), evaluator_reopened_at: null };
+  const { error: updateError } = await db.from('users').update(patch).eq('id', evaluatorId);
+  if (updateError) throw fail(503, `Unable to deactivate evaluator account: ${updateError.message}`);
+
+  const [workload, { data: profile }] = await Promise.all([
+    countPendingEvaluatorWork(db, evaluatorId),
+    db.from('evaluator_profiles').select('disciplines, highest_degree, qualifications').eq('user_id', evaluatorId).maybeSingle(),
+  ]);
+
+  const updatedPerson = { ...person, ...patch };
+  const updatedState = temporaryAccountState(updatedPerson, now.getTime());
+  return {
+    evaluator: formatEvaluatorRosterItem({ person: updatedPerson, profile, workload, state: updatedState, includeTempCredentials: true }),
+  };
+};
+
+const reactivateEvaluator = async (db, evaluatorId, now = new Date()) => {
+  if (!uuid.test(evaluatorId)) throw fail(400, 'Invalid evaluator ID.');
+  const { data: person, error } = await db.from('users')
+    .select('id, role, first_name, middle_name, last_name, suffix, email, college_department, created_at, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at, evaluator_temp_password, departments:department_id(name)')
+    .eq('id', evaluatorId)
+    .maybeSingle();
+  if (error) throw fail(503, `Unable to read evaluator account: ${error.message}`);
+  if (!person || person.role !== 'EVALUATOR') throw fail(404, 'Evaluator account not found.');
+
+  const currentState = temporaryAccountState(person, now.getTime());
+  if (currentState.status === 'PERMANENT' || currentState.status === 'ACTIVE') {
+    throw fail(409, 'This evaluator account is already active.');
+  }
+
+  const patch = { evaluator_closes_at: null, evaluator_reopened_at: null };
+  const { error: updateError } = await db.from('users').update(patch).eq('id', evaluatorId);
+  if (updateError) throw fail(503, `Unable to reactivate evaluator account: ${updateError.message}`);
+
+  const [workload, { data: profile }] = await Promise.all([
+    countPendingEvaluatorWork(db, evaluatorId),
+    db.from('evaluator_profiles').select('disciplines, highest_degree, qualifications').eq('user_id', evaluatorId).maybeSingle(),
+  ]);
+
+  const updatedPerson = { ...person, ...patch };
+  const updatedState = temporaryAccountState(updatedPerson, now.getTime());
+  return {
+    evaluator: formatEvaluatorRosterItem({ person: updatedPerson, profile, workload, state: updatedState, includeTempCredentials: true }),
   };
 };
 
@@ -629,9 +738,14 @@ module.exports = {
   CLOSE_DELAY_MS,
   EMAIL_INVITE_TTL_MS,
   CLOSED_ACCOUNT_MESSAGE,
+  DEACTIVATED_ACCOUNT_MESSAGE,
+  EVALUATOR_REVIEWS_SELECT,
   portalUrl,
   temporaryAccountState,
   isTemporaryEvaluatorClosed,
+  evaluatorClosedMessage,
+  summarizeEvaluatorReviews,
+  formatEvaluatorRosterItem,
   validateTemporaryEvaluatorInput,
   validateInvitationEmailInput,
   validateCompletedInvitationInput,
@@ -646,4 +760,6 @@ module.exports = {
   syncAfterEvaluationChange,
   activateForProposalAssignment,
   reopenTemporaryEvaluator,
+  deactivateEvaluator,
+  reactivateEvaluator,
 };

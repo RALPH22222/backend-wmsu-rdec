@@ -18,9 +18,7 @@ const fullName = (person) => (person ? [person.first_name, person.middle_name, p
 const buildEvaluatorAssignmentEmail = ({ reviewerName, email, code, title, reviewUrl, loginUrl, isTemporary = false }) => {
   const greetingName = reviewerName || 'Evaluator';
   const subject = `WMSU RDEC | Technical review assignment & NDA (${code})`;
-  const tempNote = isTemporary
-    ? 'Please note: your temporary evaluator account closes automatically 24 hours after all assigned evaluations are submitted unless reopened by RPDU.'
-    : '';
+  const tempNote = 'Please note: once all assigned evaluations are submitted and no proposals remain, your evaluator account automatically deactivates after 12 hours unless reactivated by RPDU.';
 
   const text = [
     `Dear ${greetingName},`,

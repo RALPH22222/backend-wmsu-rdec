@@ -164,9 +164,9 @@ test('createTemporaryEvaluator creates auth login, user row, and specialization 
   assert.equal(staffList[0].temporaryPassword, undefined);
 });
 
-test('temporary account closes 24h after all active reviews finish, blocks login until reopened AND assigned a proposal', async () => {
+test('temporary account closes 12h after all active reviews finish, blocks login until reopened AND assigned a proposal', async () => {
   const now = new Date('2026-11-18T00:00:00Z');
-  const after24h = new Date('2026-11-19T00:00:00Z');
+  const after12h = new Date('2026-11-18T12:00:00Z');
   let user = {
     id: evalId,
     role: 'EVALUATOR',
@@ -214,23 +214,23 @@ test('temporary account closes 24h after all active reviews finish, blocks login
   assert.equal(user.evaluator_closes_at, null);
   assert.equal((await getPortalAccess(db, evalId)).allowed, true);
 
-  // Now r2 submitted -> schedules closure in 24h
+  // Now r2 submitted -> schedules closure in 12h
   reviews[1].submissions = [{ round: 1 }];
   await temp.syncAfterEvaluationChange(db, evalId, now);
-  assert.equal(user.evaluator_closes_at, '2026-11-19T00:00:00.000Z');
+  assert.equal(user.evaluator_closes_at, '2026-11-18T12:00:00.000Z');
   assert.equal(temp.temporaryAccountState(user, now.getTime()).status, 'CLOSING_SOON');
   assert.equal(temp.isTemporaryEvaluatorClosed(user, now.getTime()), false);
 
-  // At +24h, account is CLOSED and login is denied
-  assert.equal(temp.temporaryAccountState(user, after24h.getTime()).status, 'CLOSED');
-  assert.equal(temp.isTemporaryEvaluatorClosed(user, after24h.getTime()), true);
+  // At +12h, account is CLOSED and login is denied
+  assert.equal(temp.temporaryAccountState(user, after12h.getTime()).status, 'CLOSED');
+  assert.equal(temp.isTemporaryEvaluatorClosed(user, after12h.getTime()), true);
 
-  // Simulate post-24h closed user in getPortalAccess (Real Date.now >= past closesAt)
+  // Simulate post-12h closed user in getPortalAccess (Real Date.now >= past closesAt)
   user.evaluator_closes_at = '2020-01-01T00:00:00.000Z';
   assert.equal((await getPortalAccess(db, evalId)).allowed, false);
 
   // RPDU reopens with 0 pending work -> REOPEN_PENDING (still cannot log in until proposal assigned)
-  const reopened = await temp.reopenTemporaryEvaluator(db, evalId, after24h);
+  const reopened = await temp.reopenTemporaryEvaluator(db, evalId, after12h);
   assert.equal(reopened.activatedImmediately, false);
   assert.equal(reopened.evaluator.accountStatus, 'REOPEN_PENDING');
   assert.equal((await getPortalAccess(db, evalId)).allowed, false);

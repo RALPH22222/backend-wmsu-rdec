@@ -58,8 +58,34 @@ test('directory adds reviewer tags and qualifications without losing untagged ac
   const f = fixture();
   const people = await listEvaluators(f.db);
   assert.equal(people.length, 2, 'Only evaluator accounts belong in this directory');
-  assert.deepEqual(people[0], { id: evaluatorId, name: 'Ana Cruz', email: 'ana@example.org', department: 'Engineering', activeLoad: 1, totalProposals: 2, ...input });
-  assert.deepEqual(people[1], { id: untaggedId, name: 'Ben Uy', email: 'ben@example.org', department: 'Science', activeLoad: 1, totalProposals: 1, disciplines: [], highestDegree: '', qualifications: '' });
+  assert.deepEqual(people[0], {
+    id: evaluatorId,
+    name: 'Ana Cruz',
+    email: 'ana@example.org',
+    department: 'Engineering',
+    activeLoad: 1,
+    totalProposals: 2,
+    pendingEvaluations: 1,
+    completedEvaluations: 1,
+    remainingProposals: [{ id: '', title: 'Assigned research proposal', status: 'UNDER_REVIEW', currentRound: 1 }],
+    accountStatus: 'PERMANENT',
+    ...input,
+  });
+  assert.deepEqual(people[1], {
+    id: untaggedId,
+    name: 'Ben Uy',
+    email: 'ben@example.org',
+    department: 'Science',
+    activeLoad: 1,
+    totalProposals: 1,
+    pendingEvaluations: 1,
+    completedEvaluations: 0,
+    remainingProposals: [{ id: '', title: 'Assigned research proposal', status: 'UNDER_REVIEW', currentRound: 1 }],
+    accountStatus: 'PERMANENT',
+    disciplines: [],
+    highestDegree: '',
+    qualifications: '',
+  });
   assert.deepEqual(f.writes, []);
 });
 

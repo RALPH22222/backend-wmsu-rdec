@@ -1,5 +1,5 @@
 const supabase = require('../../config/supabase');
-const { isTemporaryEvaluatorClosed, CLOSED_ACCOUNT_MESSAGE } = require('../../services/temporaryEvaluators');
+const { isTemporaryEvaluatorClosed, evaluatorClosedMessage } = require('../../services/temporaryEvaluators');
 
 /**
  * After requireAuth: loads the caller's row from public.users and allows only the given roles.
@@ -18,7 +18,7 @@ const requireRole = (...roles) => async (req, res, next) => {
       return res.status(403).json({ success: false, message: `${roles.join(' or ')} access required.` });
     }
     if (data.role === 'EVALUATOR' && isTemporaryEvaluatorClosed(data)) {
-      return res.status(403).json({ success: false, code: 'EVALUATOR_ACCOUNT_CLOSED', message: CLOSED_ACCOUNT_MESSAGE });
+      return res.status(403).json({ success: false, code: 'EVALUATOR_ACCOUNT_CLOSED', message: evaluatorClosedMessage(data) });
     }
     req.db = supabase.admin;
     req.role = data.role;

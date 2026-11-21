@@ -51,8 +51,12 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId, origin },
     .eq('id', evaluatorId).maybeSingle();
   if (error) throw fail(503, `Unable to read the evaluator: ${error.message}`);
   if (!candidate) throw fail(404, 'Evaluator not found.');
-  if (candidate.is_temporary_evaluator && temporaryAccountState(candidate).status === 'CLOSED') {
-    throw fail(409, 'This temporary evaluator account is closed. Reopen the account before assigning a proposal.');
+  const candidateAccount = temporaryAccountState(candidate);
+  if (candidateAccount.status === 'CLOSED') {
+    throw fail(409, 'This temporary evaluator account is closed. Reopen or reactivate the account before assigning a proposal.');
+  }
+  if (candidateAccount.status === 'DEACTIVATED') {
+    throw fail(409, 'This evaluator account is deactivated. Reactivate the account before assigning a proposal.');
   }
 
   const proponent = Array.isArray(row.proponent) ? row.proponent[0] : row.proponent;
@@ -90,7 +94,7 @@ const assignEvaluator = async (db, { proposalId, evaluatorId, actorId, origin },
   const fresh = await mustLoad(db, row.id);
   const next = rules.statusAfterAssignment(fresh.status, count || 0);
   if (next !== fresh.status) await setStatus(db, fresh, next, { note: 'Panel complete — review opened', by: actorId });
-  if (candidate.is_temporary_evaluator) await activateForProposalAssignment(db, candidate.id);
+  await activateForProposalAssignment(db, candidate.id);
 
   const finalRow = await mustLoad(db, row.id);
   const blind = queries.toBlindReview(finalRow, inserted.id);

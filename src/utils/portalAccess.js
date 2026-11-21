@@ -1,5 +1,5 @@
 const { getCallWindow } = require('./callWindow');
-const { isTemporaryEvaluatorClosed, CLOSED_ACCOUNT_MESSAGE } = require('../services/temporaryEvaluators');
+const { isTemporaryEvaluatorClosed, evaluatorClosedMessage } = require('../services/temporaryEvaluators');
 
 // call_id is the existing database foreign key for the Call for Proposal window.
 const getPortalAccess = async (client, userId) => {
@@ -8,7 +8,7 @@ const getPortalAccess = async (client, userId) => {
   if (profileError) throw profileError;
   if (!profile) return { allowed: false, role: null, accessibleCallIds: [], submissionCallId: null };
   if (profile.role === 'EVALUATOR' && isTemporaryEvaluatorClosed(profile)) {
-    return { allowed: false, role: 'EVALUATOR', reason: CLOSED_ACCOUNT_MESSAGE, accessibleCallIds: [], submissionCallId: null };
+    return { allowed: false, role: 'EVALUATOR', reason: evaluatorClosedMessage(profile), accessibleCallIds: [], submissionCallId: null };
   }
   if (['ADMIN', 'RPDU', 'EVALUATOR'].includes(profile.role)) {
     return { allowed: true, role: profile.role, accessibleCallIds: [], submissionCallId: null };
