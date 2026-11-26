@@ -58,6 +58,7 @@ const checkConceptProposalTitle = async (req, res, next) => {
  * ('AGRICULTURE', 'HEALTH', 'EDUCATION', 'TECHNOLOGY', 'ENVIRONMENT', 'OTHER')
  */
 const { parseResearchAgendas } = require('../../services/researchAgendas');
+const { parseProposalFilters, filterProponentConceptProposals } = require('../../services/proposalFilters');
 
 const VALID_AGENDA_CATEGORIES = [
   'AGRICULTURE',
@@ -335,9 +336,9 @@ const getMyProposals = async (req, res, next) => {
       .select(`*, call:call_for_proposals(id, title, status, start_date, end_date), proponent:users(first_name, last_name, email, departments:department_id(name)), preliminary_screenings(${screeningSelection(req.portalAccess?.role)}), detailed_proposals(id, status, clearance:technical_clearances(id, issued_at), budget:budget_allocations(id, is_approved))`)
       .eq('proponent_id', userId)
       .order('submitted_at', { ascending: false });
-    const callId = req.query?.call_id || req.query?.call_for_proposal_id;
-    if (callId) {
-      query = query.eq('call_id', callId);
+    const filters = parseProposalFilters(req.query);
+    if (filters.callId) {
+      query = query.eq('call_id', filters.callId);
     }
     const { data, error } = await query;
 
@@ -349,10 +350,11 @@ const getMyProposals = async (req, res, next) => {
       });
     }
 
+    const filtered = filterProponentConceptProposals(data || [], filters);
     return res.status(200).json({
       success: true,
-      count: data ? data.length : 0,
-      data: await refreshDocumentUrls(client, data || []),
+      count: filtered.length,
+      data: await refreshDocumentUrls(client, filtered),
     });
   } catch (err) {
     return res.status(500).json({

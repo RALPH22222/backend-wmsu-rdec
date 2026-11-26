@@ -1,6 +1,7 @@
 const { localDate, localTime } = require('../utils/callWindow');
 const { isPlaceholderUrl } = require('./pipelineRules');
 const { researchAgendaList } = require('./researchAgendas');
+const { filterScreeningProposals } = require('./proposalFilters');
 
 const one = (value) => Array.isArray(value) ? value[0] : value;
 const name = (person) => person ? [person.first_name, person.middle_name, person.last_name, person.suffix].filter(Boolean).join(' ') : '';
@@ -80,7 +81,7 @@ const selection = `
   )
 `;
 
-const fetchScreeningProposals = async (db, id) => {
+const fetchScreeningProposals = async (db, id, filters) => {
   if (id) {
     const { data, error } = await db.from('concept_proposals').select(selection).eq('id', id).maybeSingle();
     if (error) throw error;
@@ -92,7 +93,7 @@ const fetchScreeningProposals = async (db, id) => {
       .order('submitted_at', { ascending: false }).order('id').range(offset, offset + 199);
     if (error) throw error;
     proposals.push(...(data || []).map(formatScreeningProposal));
-    if (!data || data.length < 200) return proposals;
+    if (!data || data.length < 200) return filterScreeningProposals(proposals, filters);
   }
 };
 

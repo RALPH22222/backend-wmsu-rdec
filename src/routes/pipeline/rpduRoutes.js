@@ -12,6 +12,7 @@ const { saveEvaluatorProfile } = require('../../services/evaluatorProfiles');
 const temporaryEvaluators = require('../../services/temporaryEvaluators');
 const { createRateLimiter } = require('../../middlewares/rateLimit/createRateLimiter');
 const { refreshDocumentUrls } = require('../../services/pipelineStorage');
+const { parseProposalFilters, filterPipelineProposals } = require('../../services/proposalFilters');
 
 const temporaryEvaluatorCreateLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -71,7 +72,8 @@ router.use(requireAuth, requireRole('RPDU', 'ADMIN'));
 router.get('/proposals', async (req, res, next) => {
   try {
     const rows = await queries.listProposalGraphs(req.db);
-    res.json({ success: true, data: await Promise.all(rows.map((row) => proposalData(req, queries.toRpduProposal(row)))) });
+    const proposals = filterPipelineProposals(rows.map(queries.toRpduProposal), parseProposalFilters(req.query));
+    res.json({ success: true, data: await Promise.all(proposals.map((proposal) => proposalData(req, proposal))) });
   } catch (error) { next(error); }
 });
 

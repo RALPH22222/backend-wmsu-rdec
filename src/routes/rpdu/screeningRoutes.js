@@ -3,6 +3,7 @@ const supabase = require('../../config/supabase');
 const { requireAuth } = require('../../middlewares/auth/requireAuth');
 
 const { fetchScreeningProposals } = require('../../services/screeningProposals');
+const { parseProposalFilters } = require('../../services/proposalFilters');
 const { validateScreeningReview } = require('../../services/screeningValidation');
 const { refreshDocumentUrls } = require('../../services/pipelineStorage');
 
@@ -28,7 +29,8 @@ router.use(async (req, res, next) => {
 
 router.get('/proposals', async (req, res, next) => {
   try {
-    res.json({ success: true, data: await refreshDocumentUrls(req.screeningDb, await fetchScreeningProposals(req.screeningDb)) });
+    const proposals = await fetchScreeningProposals(req.screeningDb, null, parseProposalFilters(req.query));
+    res.json({ success: true, data: await refreshDocumentUrls(req.screeningDb, proposals) });
   } catch (error) { next(error); }
 });
 
