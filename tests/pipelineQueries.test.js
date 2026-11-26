@@ -427,3 +427,22 @@ test('toRpduProposal exposes concept researchAgendas with legacy fallback while 
   legacy.concept.research_agenda = 'Disaster Risk Management';
   assert.deepEqual(toRpduProposal(legacy).researchAgendas, ['Disaster Risk Management']);
 });
+
+test('toRpduProposal flags deactivated portal evaluators on panel seats without leaking account status to blind or proponent views', () => {
+  const sample = row();
+  sample.reviews[0].evaluator = { ...sample.reviews[0].evaluator, is_temporary_evaluator: false, evaluator_closes_at: '2020-01-01T00:00:00Z' };
+  sample.reviews[1].evaluator = { ...sample.reviews[1].evaluator, is_temporary_evaluator: true, evaluator_closes_at: '2020-01-01T00:00:00Z' };
+  sample.reviews[2] = { ...sample.reviews[2], delivery_mode: 'EMAIL_ONLY', evaluator_id: null, evaluator: null, external_evaluator_name: 'Dr. Email', external_evaluator_email: 'doc@example.com' };
+
+  const rpdu = toRpduProposal(sample);
+  const byId = new Map(rpdu.panel.map((s) => [s.id, s]));
+  assert.equal(byId.get('r-b').evaluatorAccountStatus, 'DEACTIVATED');
+  assert.equal(byId.get('r-b').evaluatorDeactivated, true);
+  assert.equal(byId.get('r-a').evaluatorAccountStatus, 'CLOSED');
+  assert.equal(byId.get('r-a').evaluatorDeactivated, true);
+  assert.equal(byId.get('r-c').evaluatorAccountStatus, null);
+  assert.equal(byId.get('r-c').evaluatorDeactivated, false);
+
+  assert.equal(JSON.stringify(toBlindReview(sample, 'r-a')).includes('evaluatorDeactivated'), false);
+  assert.equal(JSON.stringify(toProponentProposal(sample)).includes('evaluatorDeactivated'), false);
+});

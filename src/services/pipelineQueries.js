@@ -5,6 +5,7 @@ const { listEvaluatorProfiles, toEvaluatorProfile } = require('./evaluatorProfil
 const {
   EVALUATOR_REVIEWS_SELECT,
   temporaryAccountState,
+  isTemporaryEvaluatorClosed,
   summarizeEvaluatorReviews,
   formatEvaluatorRosterItem,
 } = require('./temporaryEvaluators');
@@ -34,7 +35,7 @@ const GRAPH_SELECT = `
     nda_file_url, nda_uploaded_at, nda_reported_emailed_at, nda_source, nda_recorded_by, nda_checked_at, nda_checked_by, nda_check_outcome, nda_check_note,
     nda_checker:users!technical_reviews_nda_checked_by_fkey(first_name, middle_name, last_name, suffix),
     nda_recorder:users!technical_reviews_nda_recorded_by_fkey(first_name, middle_name, last_name, suffix),
-    evaluator:users!technical_reviews_evaluator_id_fkey(id, email, first_name, middle_name, last_name, suffix, department_id, college_department, departments:department_id(name)),
+    evaluator:users!technical_reviews_evaluator_id_fkey(id, email, first_name, middle_name, last_name, suffix, department_id, college_department, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at, departments:department_id(name)),
     submissions:technical_review_submissions(id, round, checklist, remarks, recommendation, assessment_file_url, action_sheet_url, submitted_at, source, email_message, email_received_at, recorded_by,
       recorder:users!technical_review_submissions_recorded_by_fkey(first_name, middle_name, last_name, suffix))),
   revisions:proposal_revisions(id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, proponent_notes, submitted_at, anonymity_attested_at, checked_by, checked_at, check_note,
@@ -297,6 +298,8 @@ const toRpduProposal = (row) => {
     const deliveryMode = review.delivery_mode === 'EMAIL_ONLY' ? 'EMAIL_ONLY' : 'PORTAL';
     const nda = ndaOf(review, row, { forEvaluator: false });
     const evaluator = one(review.evaluator);
+    const evaluatorAccountStatus = deliveryMode === 'PORTAL' && evaluator ? temporaryAccountState(evaluator).status : null;
+    const evaluatorDeactivated = deliveryMode === 'PORTAL' && evaluator ? isTemporaryEvaluatorClosed(evaluator) : false;
     return {
       deliveryMode,
       canRecordEmail: rules.canRecordEmailReview({ proposalStatus: row.status, hasSubmissionThisRound: submissions.some((s) => s.round === row.current_round), ndaState: nda.state }).ok,
@@ -304,6 +307,8 @@ const toRpduProposal = (row) => {
       evaluatorId: review.evaluator_id || null,
       evaluatorName: deliveryMode === 'EMAIL_ONLY' ? (review.external_evaluator_name || 'Email-only evaluator') : (fullName(evaluator) || 'Evaluator'),
       evaluatorEmail: deliveryMode === 'EMAIL_ONLY' ? (review.external_evaluator_email || null) : (evaluator?.email || null),
+      evaluatorAccountStatus,
+      evaluatorDeactivated,
       department: deliveryMode === 'EMAIL_ONLY' ? (review.external_evaluator_affiliation || '') : departmentOf(evaluator),
       blindLabel: review.blindLabel, status: review.status, assessmentFileUrl: review.assessment_file_url, actionSheetUrl: review.action_sheet_url,
       assignedAt: review.created_at, acceptedAt: review.accepted_at || null, canRemove: rules.canUnassign({ proposalStatus: row.status, submissionCount: submissions.length, invitationIssued: invitationIssuedFor(row, review.id) }).ok, submissions,
