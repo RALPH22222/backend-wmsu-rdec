@@ -8,6 +8,7 @@ const attendance = require('../../services/aihrAttendance');
 const invitations = require('../../services/aihrInvitation');
 const proxies = require('../../services/aihrProxy');
 const responses = require('../../services/aihrResponses');
+const resultSummaryDocx = require('../../services/aihrResultSummaryDocx');
 const { refreshDocumentUrls } = require('../../services/pipelineStorage');
 
 const router = express.Router();
@@ -97,6 +98,23 @@ router.put('/concepts/:id/attendance', async (req, res, next) => {
 
 router.get('/concepts', async (req, res, next) => {
   try { res.json({ success: true, data: await refreshDocumentUrls(req.db, queries.toAihrConcepts(await queries.listAihrConcepts(req.db))) }); } catch (error) { next(error); }
+});
+
+router.get('/result-summary/docx', async (req, res, next) => {
+  try {
+    const scope = req.query.scope === 'enbanc' ? 'enbanc' : 'all';
+    const callId = typeof req.query.callId === 'string' && req.query.callId.trim() ? req.query.callId.trim() : null;
+    if (callId && !uuid.test(callId)) return res.status(400).json({ success: false, message: 'Invalid call ID.' });
+    const concepts = queries.toAihrConcepts(await queries.listAihrConcepts(req.db));
+    const items = resultSummaryDocx.selectSummaryItems(concepts, { scope, callId });
+    const { data: actor } = await req.db.from('users').select('first_name, middle_name, last_name, suffix').eq('id', req.user.id).maybeSingle();
+    const generatedBy = [actor?.first_name, actor?.middle_name, actor?.last_name, actor?.suffix].filter(Boolean).join(' ');
+    const buffer = await resultSummaryDocx.render({ items, scope, generatedBy });
+    res.set('Content-Type', resultSummaryDocx.DOCX_MIME)
+      .set('Cache-Control', 'private, no-store')
+      .attachment(resultSummaryDocx.fileNameFor(scope))
+      .send(buffer);
+  } catch (error) { next(error); }
 });
 
 router.put('/concepts/:id/verdict', uploadAihrScoresheet, async (req, res, next) => {
