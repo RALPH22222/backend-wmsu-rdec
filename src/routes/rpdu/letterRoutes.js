@@ -383,7 +383,7 @@ router.get('/contract-context/:conceptId', async (req, res, next) => {
 router.get('/sources', async (req, res, next) => {
   try {
     const db = req.lettersDb;
-    const concepts = await rows(db.from('concept_proposals').select('id,title,proponent_id,proposed_budget,submitted_at').order('submitted_at', { ascending: false }).limit(200));
+    const concepts = await rows(db.from('concept_proposals').select('id,title,proponent_id,proposed_budget,submitted_at').order('submitted_at', { ascending: false, nullsFirst: false }).limit(200));
     if (!concepts.length) return res.json({ success: true, data: [] });
     const conceptIds = concepts.map((item) => item.id);
 
@@ -729,11 +729,11 @@ router.get('/issued', async (req, res, next) => {
   try {
     const lettersPromise = rows(req.lettersDb.from('official_letters')
       .select('id,concept_proposal_id,template_code,letter_date,issued_at,template_variables')
-      .order('issued_at', { ascending: false }).limit(200));
+      .order('issued_at', { ascending: false, nullsFirst: false }).limit(200));
 
     const pscsPromise = rows(req.lettersDb.from('professional_service_contracts')
       .select('id,detailed_proposal_id,created_at,contract_file_url,is_notarized,prepared_by,detailed_proposals(concept_proposal_id,concept_proposals(title,proponent_id))')
-      .order('created_at', { ascending: false }).limit(200));
+      .order('created_at', { ascending: false, nullsFirst: false }).limit(200));
 
     const [letters, pscs] = await Promise.all([lettersPromise, pscsPromise]);
 
@@ -776,7 +776,7 @@ router.get('/issued', async (req, res, next) => {
       };
     });
 
-    const combined = [...letters, ...mappedPscs].sort((a, b) => new Date(b.issued_at) - new Date(a.issued_at));
+    const combined = [...letters, ...mappedPscs].sort((a, b) => (Date.parse(b.issued_at || '') || 0) - (Date.parse(a.issued_at || '') || 0));
     res.json({ success: true, data: combined });
   } catch (error) { next(error); }
 });

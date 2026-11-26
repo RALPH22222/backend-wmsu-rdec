@@ -44,7 +44,7 @@ const fetchEnrichedAllocations = async (db, targetAllocationId = null) => {
   if (targetAllocationId) {
     query = query.eq('id', targetAllocationId);
   } else {
-    query = query.order('created_at', { ascending: false });
+    query = query.order('created_at', { ascending: false, nullsFirst: false });
   }
 
   const { data: rawAllocations, error: allocErr } = await query;

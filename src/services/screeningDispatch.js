@@ -61,7 +61,7 @@ const approveScreeningLetter = async (db, id, actorId, input) => {
 };
 
 const listScreeningDispatch = async (db) => {
-  const letters = await read(db.from('official_letters').select('id,concept_proposal_id,recipient_id,template_code,template_variables,issued_at').eq('template_code', CODES.screening).order('issued_at', { ascending: false }).limit(200));
+  const letters = await read(db.from('official_letters').select('id,concept_proposal_id,recipient_id,template_code,template_variables,issued_at').eq('template_code', CODES.screening).order('issued_at', { ascending: false, nullsFirst: false }).limit(200));
   const ids = [...new Set((letters || []).map((letter) => letter.recipient_id))];
   const recipients = ids.length ? await read(db.from('users').select('id,first_name,middle_name,last_name,suffix,email').in('id', ids)) : [];
   const byId = new Map((recipients || []).map((recipient) => [recipient.id, recipient]));

@@ -98,3 +98,17 @@ test('bulk invitation selection reads all pages beyond the default API limit', a
   assert.equal((await listAihrConcepts(db)).length, 1001);
   assert.deepEqual(ranges, [[0, 499], [500, 999], [1000, 1499]]);
 });
+
+test('listAihrConcepts orders newest submitted project first and falls back to latest screening timestamp', async () => {
+  const older = row({ id: '0001', title: 'Alpha Old', submitted_at: '2026-09-01T00:00:00Z', screening: [{ decision: 'PASS', reviewed_at: '2026-10-05T00:00:00Z' }] });
+  const newer = row({ id: '0002', title: 'Zeta Latest', submitted_at: '2026-11-20T00:00:00Z', screening: [{ decision: 'PASS', reviewed_at: '2026-11-21T00:00:00Z' }] });
+  const sameSubmitLaterScreen = row({ id: '0003', title: 'Middle Newer Screen', submitted_at: '2026-11-20T00:00:00Z', screening: [{ decision: 'PASS', reviewed_at: '2026-11-22T00:00:00Z' }] });
+  const db = { from() {
+    const q = { select: () => q, eq: () => q, in: () => q, order: () => q,
+      range: () => Promise.resolve({ data: [older, newer, sameSubmitLaterScreen] }) };
+    return q;
+  } };
+  const result = await listAihrConcepts(db);
+  assert.deepEqual(result.map((item) => item.id), ['0003', '0002', '0001']);
+  assert.equal(toAihrConcept(newer).submittedAt, '2026-11-20T00:00:00Z');
+});

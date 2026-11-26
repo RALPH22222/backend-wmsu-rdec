@@ -64,7 +64,10 @@ const loadProposalGraph = async (db, id) =>
   (await run(db.from('detailed_proposals').select(GRAPH_SELECT).eq('id', id).maybeSingle(), 'the proposal')) || null;
 
 const listProposalGraphs = async (db, { ids, proponentId } = {}) => {
-  let query = db.from('detailed_proposals').select(GRAPH_SELECT).order('submitted_at', { ascending: false }).order('id');
+  let query = db.from('detailed_proposals').select(GRAPH_SELECT)
+    .order('submitted_at', { ascending: false, nullsFirst: false })
+    .order('updated_at', { ascending: false, nullsFirst: false })
+    .order('id', { ascending: false });
   if (!ids && !proponentId) query = query.neq('status', rules.STATUS.OUTSOURCED);
   if (ids) query = query.in('id', ids);
   if (proponentId) query = query.eq('proponent_id', proponentId);

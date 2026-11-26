@@ -282,7 +282,7 @@ const getMeetingsHandler = async (req, res, next) => {
           )
         )
       `)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false, nullsFirst: false });
 
     if (error) throw fail(503, `Unable to retrieve inception meetings: ${error.message}`);
 
@@ -318,7 +318,8 @@ router.get('/contracts', async (req, res, next) => {
             departments (name)
           )
         )
-      `);
+      `)
+      .order('submitted_at', { ascending: false, nullsFirst: false });
 
     if (error) throw fail(503, `Unable to retrieve contracts: ${error.message}`);
 

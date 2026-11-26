@@ -213,7 +213,8 @@ router.get('/recipients', staffRoles, async (req, res) => {
     const { data: passedConcepts, error: conceptsError } = await client
       .from('concept_proposals')
       .select(PROJECT_SELECT)
-      .eq('preliminary_screenings.decision', 'PASS');
+      .eq('preliminary_screenings.decision', 'PASS')
+      .order('submitted_at', { ascending: false, nullsFirst: false });
 
     if (conceptsError) throw conceptsError;
     const formattedConcepts = (passedConcepts || []).map(projectDetails);
@@ -287,7 +288,7 @@ router.get('/', memoRoles, async (req, res) => {
             )
           )
         `)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false, nullsFirst: false });
 
     if (error) throw error;
     const rawMemos = (data || []).map(normalizeMemo);

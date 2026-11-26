@@ -9,7 +9,7 @@ async function listReceivedExternalFundingRequests(db) {
   const { data, error } = await db.from('external_funding_requests').select(`
     id, title, reference, manuscript_path, manuscript_name, cleared_at, cleared_by, clearance_note, detail:detailed_proposals(id), proponent_id, request_form_name, approval_letter_name, status, submitted_at,
     proponent:users!external_funding_requests_proponent_id_fkey(first_name, middle_name, last_name, suffix, email, departments:department_id(name))
-  `).order('submitted_at', { ascending: false }).order('id');
+  `).order('submitted_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false });
   if (error) throw error;
 
   return (data ?? []).map((row) => {

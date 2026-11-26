@@ -31,7 +31,15 @@ const run = async (query, what) => {
   return data;
 };
 
-const byScreenedDesc = (a, b) => (Date.parse(one(b.screening)?.reviewed_at || 0) - Date.parse(one(a.screening)?.reviewed_at || 0)) || String(a.id).localeCompare(String(b.id));
+const timestampOf = (value) => {
+  const parsed = Date.parse(value || '');
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const byLatestDesc = (a, b) =>
+  (timestampOf(b.submitted_at) - timestampOf(a.submitted_at))
+  || (timestampOf(one(b.screening)?.reviewed_at) - timestampOf(one(a.screening)?.reviewed_at))
+  || String(b.id).localeCompare(String(a.id));
 
 const listAihrConcepts = async (db) => {
   const rows = [];
@@ -40,7 +48,7 @@ const listAihrConcepts = async (db) => {
     const page = (await run(db.from('concept_proposals').select(CONCEPT_SELECT).eq('screening.decision', 'PASS')
       .in('letters.template_code', [CODES.enBanc, CODES.aihrPass]).order('id').range(offset, offset + 499), 'AIHR concepts')) || [];
     rows.push(...page);
-    if (page.length < 500) return rows.sort(byScreenedDesc);
+    if (page.length < 500) return rows.sort(byLatestDesc);
   }
 };
 
@@ -112,6 +120,7 @@ const toAihrConcept = (row) => {
     researchAgenda: researchAgendaList(row).join('; '),
     proposedBudget: Number(row.proposed_budget) || 0,
     proponent: { id: proponent?.id || null, name: fullName(proponent) || 'Unknown proponent', email: proponent?.email || null, department: departmentOf(proponent) },
+    submittedAt: row.submitted_at || null,
     screenedAt: one(row.screening)?.reviewed_at || null,
     stage: rules.stageFor(facts),
     qualificationNotice: noticeOf(row, proponent?.id),

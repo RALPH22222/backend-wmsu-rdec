@@ -52,7 +52,7 @@ const shape = (row) => {
 async function listOutsourcedProjects(db) {
   const { data, error } = await db.from('detailed_proposals').select(SELECT)
     .eq('funding_classification', 'OUTSOURCE').eq('status', 'OUTSOURCED')
-    .order('updated_at', { ascending: false }).order('id');
+    .order('updated_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false });
   if (error) throw fail(503, `Unable to load outsourced projects: ${error.message}`);
   return (data || []).map(shape);
 }

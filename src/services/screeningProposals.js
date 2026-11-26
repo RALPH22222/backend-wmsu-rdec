@@ -90,7 +90,7 @@ const fetchScreeningProposals = async (db, id, filters) => {
   const proposals = [];
   for (let offset = 0; ; offset += 200) {
     const { data, error } = await db.from('concept_proposals').select(selection)
-      .order('submitted_at', { ascending: false }).order('id').range(offset, offset + 199);
+      .order('submitted_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false }).range(offset, offset + 199);
     if (error) throw error;
     proposals.push(...(data || []).map(formatScreeningProposal));
     if (!data || data.length < 200) return filterScreeningProposals(proposals, filters);
