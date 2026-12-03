@@ -28,7 +28,9 @@ const needsAction = (review) => Boolean(review.invitation?.canRespond) || Boolea
 const ndaStateOf = (seat) => rules.ndaStateFor({ acceptedAt: seat.accepted_at, ndaFileUrl: seat.nda_file_url, ndaCheckOutcome: seat.nda_check_outcome });
 const NDA_LOCKED = 'Your NDA must be verified by RPDU before downloading the assessment form.';
 
-router.use('/my-reviews', requireAuth, requireRole('EVALUATOR'));
+// ADMIN is the superset of every role; myReviews scopes by req.user.id so an admin
+// only ever sees its own assigned reviews (those it was assigned via the RPDU flow).
+router.use('/my-reviews', requireAuth, requireRole('EVALUATOR', 'ADMIN'));
 
 router.get('/my-reviews', async (req, res, next) => {
   try { res.json({ success: true, data: await refreshDocumentUrls(req.db, await myReviews(req.db, req.user.id)) }); } catch (error) { next(error); }

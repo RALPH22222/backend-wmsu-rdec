@@ -9,7 +9,7 @@ const checks = require('../../services/documentChecks');
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const rpduOnly = [requireAuth, requireRole('RPDU', 'ADMIN')];
-const proponentOnly = [requireAuth, requireRole('PROPONENT')];
+const proponentOnly = [requireAuth, requireRole('PROPONENT', 'ADMIN')];
 const uploadCorrection = fieldsMiddleware([{ name: 'revised_file', maxCount: 1 }, { name: 'action_sheet_file', maxCount: 1 }, { name: 'revision_history_file', maxCount: 1 }], true);
 
 const bad = (res, message) => res.status(400).json({ success: false, message });

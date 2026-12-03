@@ -18,6 +18,9 @@ const sendError = (res, error, next) => (error.errors ? res.status(error.status)
 
 router.use(requireAuth);
 
+// These AIHR invitation/proxy routes stay strictly PROPONENT-only: they are tied to the
+// proponent's own invitation identity and the double-blind AIHR rules (see
+// tests/rpduStageAccess.test.js). Admin oversight of AIHR lives on the RPDU/admin pages.
 router.get('/invitations/mine', requireRole('PROPONENT'), async (req, res, next) => {
   try { res.json({ success: true, data: await refreshDocumentUrls(req.db, await proxies.listMyInvitations(req.db, req.user.id)) }); } catch (error) { next(error); }
 });

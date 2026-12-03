@@ -11,8 +11,10 @@ const { compileRevisionHistory, DOCX_MIME } = require('../../services/revisionHi
 
 const router = express.Router();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const proponentOnly = [requireAuth, requireRole('PROPONENT')];
-const externalFundingProponentOnly = [requireAuthWithoutCallWindow, requireRole('PROPONENT')];
+// ADMIN is the superset of every role, so it may act in the proponent routes too.
+// Handlers scope by req.user.id, so an admin acts with its own identity.
+const proponentOnly = [requireAuth, requireRole('PROPONENT', 'ADMIN')];
+const externalFundingProponentOnly = [requireAuthWithoutCallWindow, requireRole('PROPONENT', 'ADMIN')];
 
 router.get('/external-funding-requests', ...externalFundingProponentOnly, async (req, res, next) => {
   try {
