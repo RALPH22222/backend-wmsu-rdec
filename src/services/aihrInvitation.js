@@ -29,9 +29,16 @@ function validateInvitation(body, now = new Date()) {
   return { event_date: body.eventDate, event_time: body.eventTime, venue: body.venue.trim(), recipients };
 }
 
+const AIHR_TEMPLATE_FILE = 'Template-RPDU_AIHR.pptx';
+const configuredPortalUrl = () => (process.env.FRONTEND_URL || '').trim().replace(/\/$/, '');
+
 function renderInvitation(title, invitation, recipient) {
   const subject = `WMSU RDEC | AIHR invitation | ${title}`;
-  const text = `Dear ${recipient.name},\n\nYou are invited to the Agency In-House Review (AIHR) for the research proposal “${title}”.\n\nDate: ${invitation.event_date}\nTime: ${invitation.event_time.slice(0, 5)} (Asia/Manila)\nVenue: ${invitation.venue}\n\nPlease reply within 2 days (48 hours) after this invitation is sent. Sign in to the portal, open AIHR Invitations, and accept the invitation to confirm attendance or request a proxy. If the reply window closes without a reply, RPDU may invite you again.\n\nPresentation PPT template\nPlease follow the RPDU PowerPoint (PPT) template when preparing your AIHR presentation and upload your presentation file (.ppt, .pptx, or .pdf) in the portal under AIHR Invitations before your review session.\nTemplate: AIHR Presentation Template (placeholder). The official template link will be provided by RPDU.\n\nThe AIHR presentation and review will take place outside the system. Please coordinate with RPDU for the presentation arrangements and applicable evaluation materials.\n\nResearch Project Development Unit\nWestern Mindanao State University`;
+  const portalBase = configuredPortalUrl();
+  const templateLine = portalBase
+    ? `Template: ${AIHR_TEMPLATE_FILE} (${portalBase}/${AIHR_TEMPLATE_FILE} — also downloadable in the portal under AIHR Invitations).`
+    : `Template: ${AIHR_TEMPLATE_FILE} (downloadable in the portal under AIHR Invitations).`;
+  const text = `Dear ${recipient.name},\n\nYou are invited to the Agency In-House Review (AIHR) for the research proposal “${title}”.\n\nDate: ${invitation.event_date}\nTime: ${invitation.event_time.slice(0, 5)} (Asia/Manila)\nVenue: ${invitation.venue}\n\nPlease reply within 2 days (48 hours) after this invitation is sent. Sign in to the portal, open AIHR Invitations, and accept the invitation to confirm attendance or request a proxy. If the reply window closes without a reply, RPDU may invite you again.\n\nPresentation PPT template\nPlease follow the RPDU PowerPoint (PPT) template when preparing your AIHR presentation and upload your presentation file (.ppt, .pptx, or .pdf) in the portal under AIHR Invitations before your review session.\n${templateLine}\n\nThe AIHR presentation and review will take place outside the system. Please coordinate with RPDU for the presentation arrangements and applicable evaluation materials.\n\nResearch Project Development Unit\nWestern Mindanao State University`;
   return { subject, text, html: `<html lang="en"><head><meta charset="utf-8"><title>AIHR invitation</title></head><body style="font:16px/1.6 Arial,sans-serif;color:#0f172a;max-width:700px;padding:24px"><h1 style="font-size:24px">AIHR invitation</h1>${text.split('\n\n').map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('')}</body></html>` };
 }
 

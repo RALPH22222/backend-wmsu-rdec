@@ -35,13 +35,22 @@ test('draft validation rejects duplicates, invalid dates and forged delivery evi
   for (const change of [{ eventDate: '2026-02-30' }, { eventDate: '2000-01-01' }, { eventTime: '24:00' }, { venue: '' }, { recipients: [] }, { recipients: [body.recipients[0], body.recipients[0]] }, { recipients: [{ name: 'A', email: 'a@example.org\nBcc: other@example.org' }] }]) {
     assert.throws(() => validateInvitation({ ...body, ...change }), { status: 400 });
   }
+  const previousFrontendUrl = process.env.FRONTEND_URL;
+  delete process.env.FRONTEND_URL;
   const email = renderInvitation('<script>Title</script>', result, { name: '<Invitee>' });
   assert.match(email.html, /&lt;script&gt;/); assert.doesNotMatch(email.html, /<script>/);
   assert.match(email.text, /Asia\/Manila/); assert.match(email.text, /outside the system/);
   for (const content of [email.text, email.html]) {
     assert.match(content, /accept the invitation to confirm attendance or request a proxy/);
+    assert.match(content, /Template-RPDU_AIHR\.pptx/);
+    assert.doesNotMatch(content, /placeholder/i);
     assert.doesNotMatch(content, /declin/i);
   }
+  process.env.FRONTEND_URL = 'https://rdec.wmsu.edu.ph/';
+  const emailWithLink = renderInvitation('Study', result, { name: 'Proponent' });
+  assert.match(emailWithLink.text, /https:\/\/rdec\.wmsu\.edu\.ph\/Template-RPDU_AIHR\.pptx/);
+  if (previousFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+  else process.env.FRONTEND_URL = previousFrontendUrl;
 });
 
 function fixture(t, initial = true) {
