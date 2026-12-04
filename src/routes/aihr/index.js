@@ -18,25 +18,26 @@ const sendError = (res, error, next) => (error.errors ? res.status(error.status)
 
 router.use(requireAuth);
 
-// These AIHR invitation/proxy routes stay strictly PROPONENT-only: they are tied to the
-// proponent's own invitation identity and the double-blind AIHR rules (see
-// tests/rpduStageAccess.test.js). Admin oversight of AIHR lives on the RPDU/admin pages.
-router.get('/invitations/mine', requireRole('PROPONENT'), async (req, res, next) => {
+// These AIHR proponent-responder routes are scoped to req.user.id (see services/aihrProxy.js).
+// ADMIN is admitted as a superset role and sees only its own (normally empty) invitations.
+// Double-blind review (staff/evaluator assignments) is preserved; routes remain user-scoped.
+// (see tests/rpduStageAccess.test.js). Admin oversight of AIHR invitations lives on the RPDU/admin pages.
+router.get('/invitations/mine', requireRole('PROPONENT', 'ADMIN'), async (req, res, next) => {
   try { res.json({ success: true, data: await refreshDocumentUrls(req.db, await proxies.listMyInvitations(req.db, req.user.id)) }); } catch (error) { next(error); }
 });
-router.post('/concepts/:id/invitation/reply', requireRole('PROPONENT'), async (req, res, next) => {
+router.post('/concepts/:id/invitation/reply', requireRole('PROPONENT', 'ADMIN'), async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res);
     res.json({ success: true, data: await responses.replyToInvitation(req.db, { conceptId: req.params.id, userId: req.user.id, body: req.body }) });
   } catch (error) { next(error); }
 });
-router.post('/concepts/:id/proxy', requireRole('PROPONENT'), uploadAihrProxyReason, async (req, res, next) => {
+router.post('/concepts/:id/proxy', requireRole('PROPONENT', 'ADMIN'), uploadAihrProxyReason, async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res);
     res.json({ success: true, data: await proxies.requestProxy(req.db, { conceptId: req.params.id, userId: req.user.id, body: req.body, file: req.files?.reason_file?.[0] }) });
   } catch (error) { next(error); }
 });
-router.post('/concepts/:id/presentation', requireRole('PROPONENT'), uploadAihrPresentation, async (req, res, next) => {
+router.post('/concepts/:id/presentation', requireRole('PROPONENT', 'ADMIN'), uploadAihrPresentation, async (req, res, next) => {
   try {
     if (!uuid.test(req.params.id)) return badId(res);
     res.json({ success: true, data: await refreshDocumentUrls(req.db, await proxies.submitPresentation(req.db, { conceptId: req.params.id, userId: req.user.id, file: req.files?.presentation_file?.[0] })) });

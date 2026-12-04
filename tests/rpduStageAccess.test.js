@@ -56,7 +56,7 @@ test('attendance and external clearance enforce server roles before mutations', 
     const result = await fetch(`${base}/pipeline/external-funding-requests/${id}/clear`, { method: 'POST', headers, body: JSON.stringify({ is_rpdu_head: true }) });
     for (const [method, path] of [['GET', 'invitations/mine'], ['POST', `concepts/${id}/proxy`]]) {
       const response = await fetch(`${base}/aihr/${path}`, { method, headers, ...(method === 'POST' ? { body: '{}' } : {}) });
-      assert.equal(response.status, !caller ? 401 : caller === 'proponent' ? 200 : 403);
+      assert.equal(response.status, !caller ? 401 : ['proponent', 'admin'].includes(caller) ? 200 : 403);
     }
     const decision = await fetch(`${base}/aihr/proxy-requests/${id}`, { method: 'PUT', headers, body: '{}' });
     assert.equal(decision.status, expected);
@@ -66,7 +66,7 @@ test('attendance and external clearance enforce server roles before mutations', 
   assert.equal(clearances.length, 2);
   assert.deepEqual(drafts, ['staff', 'head', 'admin']);
   assert.deepEqual(sends, ['staff', 'head', 'admin']);
-  assert.deepEqual(proxyReads, ['proponent']);
-  assert.deepEqual(proxyRequests, ['proponent']);
+  assert.deepEqual(proxyReads, ['admin', 'proponent']);
+  assert.deepEqual(proxyRequests, ['admin', 'proponent']);
   assert.deepEqual(proxyDecisions, ['staff', 'head', 'admin']);
 });
