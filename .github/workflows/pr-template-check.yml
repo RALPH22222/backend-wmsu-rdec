@@ -1,0 +1,85 @@
+name: PR Template Check
+
+on:
+  pull_request:
+    types: [opened, edited]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  check-template:
+    name: Validate PR Template
+    runs-on: ubuntu-latest
+    if: github.actor != 'RALPH22222'
+    steps:
+      - name: Check PR follows template
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const body = context.payload.pull_request.body || '';
+            const missing = [];
+
+            if (!body.includes('## Summary') || body.includes('<!-- Describe what this PR does')) {
+              const summaryMatch = body.match(/## Summary\s*\n+([\s\S]*?)(?=\n## |$)/);
+              if (!summaryMatch || summaryMatch[1].trim().length < 10 || summaryMatch[1].includes('<!-- Describe what')) {
+                missing.push('**Summary**: Write a clear description of what this PR does and why.');
+              }
+            }
+
+            if (!body.includes('## Evidence')) {
+              missing.push('**Evidence**: Include before & after evidence (API responses, logs).');
+            } else {
+              const evidenceSection = body.match(/## Evidence[\s\S]*?(?=\n## Merge Danger|$)/);
+              if (evidenceSection) {
+                const content = evidenceSection[0];
+                if (!content.includes('### Before') || !content.includes('### After')) {
+                  missing.push('**Evidence**: Must include both "Before" and "After" sections.');
+                }
+              }
+            }
+
+            if (!body.includes('## Merge Danger')) {
+              missing.push('**Merge Danger**: List any risks or write "None".');
+            }
+
+            const checklistMatch = body.match(/## Pull Request Checklist[\s\S]*/);
+            if (!checklistMatch) {
+              missing.push('**Pull Request Checklist**: Include and complete the checklist.');
+            } else {
+              const checks = checklistMatch[0].match(/- \[[ x]\]/g) || [];
+              const checked = checklistMatch[0].match(/- \[x\]/gi) || [];
+              if (checks.length > 0 && checked.length === 0) {
+                missing.push('**Pull Request Checklist**: At least some items must be checked.');
+              }
+            }
+
+            if (!body.includes('## Preview')) {
+              missing.push('**Preview**: Include local testing steps.');
+            }
+
+            if (missing.length > 0) {
+              const message = [
+                '## :warning: PR Template Incomplete',
+                '',
+                'This PR is missing required sections or has incomplete information. Please update the PR description to follow the template.',
+                '',
+                '### Missing or incomplete:',
+                ...missing.map(m => `- ${m}`),
+                '',
+                '---',
+                '*This check will re-run when you edit the PR description.*'
+              ].join('\n');
+
+              await github.rest.pulls.createReview({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: context.payload.pull_request.number,
+                event: 'REQUEST_CHANGES',
+                body: message
+              });
+
+              core.setFailed('PR template validation failed — changes requested.');
+            } else {
+              console.log('PR template looks good!');
+            }

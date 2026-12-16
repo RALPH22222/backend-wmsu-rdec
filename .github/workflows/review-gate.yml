@@ -1,0 +1,56 @@
+name: Review Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  pull-requests: read
+  statuses: write
+
+jobs:
+  require-owner-approval:
+    name: Owner Approval Required
+    runs-on: ubuntu-latest
+    if: github.actor != 'RALPH22222'
+    steps:
+      - name: Check for RALPH22222 approval
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const prNumber = context.payload.pull_request?.number
+              || context.payload.review?.pull_request?.number;
+
+            if (!prNumber) {
+              core.setFailed('Could not determine PR number.');
+              return;
+            }
+
+            const reviews = await github.rest.pulls.listReviews({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+            });
+
+            const ownerApproved = reviews.data.some(
+              r => r.user.login === 'RALPH22222' && r.state === 'APPROVED'
+            );
+
+            if (ownerApproved) {
+              console.log('RALPH22222 has approved this PR.');
+            } else {
+              core.setFailed(
+                'This PR requires approval from RALPH22222 before merging. '
+                + 'Please request a review from the repository owner.'
+              );
+            }
+
+  owner-bypass:
+    name: Owner Approval Required
+    runs-on: ubuntu-latest
+    if: github.actor == 'RALPH22222'
+    steps:
+      - name: Owner bypass
+        run: echo "PR by repository owner — approval not required."
