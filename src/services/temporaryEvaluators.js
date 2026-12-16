@@ -609,17 +609,19 @@ const formatEvaluatorRosterItem = ({ person, profile, workload, state, includeTe
 const syncAfterEvaluationChange = async (db, evaluatorId, now = new Date()) => {
   if (!evaluatorId) return null;
   const { data: person, error } = await db.from('users')
-    .select('id, role, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at')
+    .select('id, role, is_temporary_evaluator, evaluator_closes_at, evaluator_reopened_at, evaluator_manually_deactivated')
     .eq('id', evaluatorId)
     .maybeSingle();
   if (error) throw fail(503, `Unable to verify evaluator status: ${error.message}`);
   if (!person || person.role !== 'EVALUATOR') return null;
+  if (person.evaluator_manually_deactivated) return null; // the Head closed this account; never reschedule it
 
   const { pendingCount, submittedCount } = await countPendingEvaluatorWork(db, evaluatorId);
   if (pendingCount === 0 && submittedCount > 0) {
     const closesAt = new Date(now.getTime() + CLOSE_DELAY_MS).toISOString();
     const { error: updateError } = await db.from('users')
       .update({ evaluator_closes_at: closesAt, evaluator_reopened_at: null })
+      .eq('evaluator_manually_deactivated', false)
       .eq('id', evaluatorId);
     if (updateError) throw fail(503, `Unable to schedule evaluator deactivation: ${updateError.message}`);
     return { evaluator_closes_at: closesAt };
@@ -630,10 +632,29 @@ const syncAfterEvaluationChange = async (db, evaluatorId, now = new Date()) => {
 const activateForProposalAssignment = async (db, evaluatorId) => {
   if (!evaluatorId) return;
   const { error } = await db.from('users')
-    .update({ evaluator_closes_at: null, evaluator_reopened_at: null })
+    .update({ evaluator_closes_at: null, evaluator_reopened_at: null, evaluator_manually_deactivated: false })
     .eq('id', evaluatorId)
     .eq('role', 'EVALUATOR');
   if (error) throw fail(503, `Unable to activate evaluator account: ${error.message}`);
+};
+
+/**
+ * A new revision round gives every seated evaluator work again, so accounts that closed themselves between rounds reopen.
+ * Accounts the Head deactivated stay closed. Best effort: the revision is already saved, and the Head can reactivate by hand.
+ */
+const reopenForNewRound = async (db, evaluatorIds) => {
+  const ids = [...new Set((evaluatorIds || []).filter(Boolean))];
+  if (!ids.length) return;
+  try {
+    const { error } = await db.from('users')
+      .update({ evaluator_closes_at: null, evaluator_reopened_at: null })
+      .in('id', ids)
+      .eq('role', 'EVALUATOR')
+      .eq('evaluator_manually_deactivated', false);
+    if (error) throw error;
+  } catch (error) {
+    console.warn(`Unable to reopen evaluator accounts for the new round: ${error.message}`);
+  }
 };
 
 const reopenTemporaryEvaluator = async (db, evaluatorId, now = new Date()) => {
@@ -656,8 +677,8 @@ const reopenTemporaryEvaluator = async (db, evaluatorId, now = new Date()) => {
 
   const workload = await countPendingEvaluatorWork(db, evaluatorId);
   const patch = workload.pendingCount > 0
-    ? { evaluator_closes_at: null, evaluator_reopened_at: null }
-    : { evaluator_reopened_at: now.toISOString() };
+    ? { evaluator_closes_at: null, evaluator_reopened_at: null, evaluator_manually_deactivated: false }
+    : { evaluator_reopened_at: now.toISOString(), evaluator_manually_deactivated: false };
 
   const { error: updateError } = await db.from('users').update(patch).eq('id', evaluatorId);
   if (updateError) throw fail(503, `Unable to reopen temporary evaluator account: ${updateError.message}`);
@@ -688,7 +709,7 @@ const deactivateEvaluator = async (db, evaluatorId, now = new Date()) => {
     throw fail(409, 'This evaluator account is already deactivated.');
   }
 
-  const patch = { evaluator_closes_at: now.toISOString(), evaluator_reopened_at: null };
+  const patch = { evaluator_closes_at: now.toISOString(), evaluator_reopened_at: null, evaluator_manually_deactivated: true };
   const { error: updateError } = await db.from('users').update(patch).eq('id', evaluatorId);
   if (updateError) throw fail(503, `Unable to deactivate evaluator account: ${updateError.message}`);
 
@@ -718,7 +739,7 @@ const reactivateEvaluator = async (db, evaluatorId, now = new Date()) => {
     throw fail(409, 'This evaluator account is already active.');
   }
 
-  const patch = { evaluator_closes_at: null, evaluator_reopened_at: null };
+  const patch = { evaluator_closes_at: null, evaluator_reopened_at: null, evaluator_manually_deactivated: false };
   const { error: updateError } = await db.from('users').update(patch).eq('id', evaluatorId);
   if (updateError) throw fail(503, `Unable to reactivate evaluator account: ${updateError.message}`);
 
@@ -759,6 +780,7 @@ module.exports = {
   countPendingEvaluatorWork,
   syncAfterEvaluationChange,
   activateForProposalAssignment,
+  reopenForNewRound,
   reopenTemporaryEvaluator,
   deactivateEvaluator,
   reactivateEvaluator,
