@@ -70,12 +70,13 @@ const getLegalDocumentByType = async (req, res, next) => {
 // Record an agreement for an authenticated user
 const recordUserAgreement = async (req, res, next) => {
   try {
-    const { userId, documentId } = req.body;
+    const { documentId } = req.body;
+    const userId = req.user.id;
 
-    if (!userId || !documentId) {
+    if (!documentId) {
       return res.status(400).json({
         success: false,
-        message: 'Both userId and documentId are required'
+        message: 'documentId is required'
       });
     }
 

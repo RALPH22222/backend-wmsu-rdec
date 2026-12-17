@@ -5,6 +5,13 @@ const { test, expect } = require('@playwright/test');
 // CI runs with dummy Supabase credentials, so those routes are out of scope here;
 // this file covers only what's verifiable without live data: auth gating.
 
+test.describe('/api/legal/agree requires auth', () => {
+  test('POST without auth is rejected', async ({ request }) => {
+    const response = await request.post('/api/legal/agree', { data: { documentId: 'any' } });
+    expect([401, 403]).toContain(response.status());
+  });
+});
+
 test.describe('/api/notifications requires auth', () => {
   test('GET without auth is rejected', async ({ request }) => {
     const response = await request.get('/api/notifications');
