@@ -113,7 +113,7 @@ test('classified proposals retain evaluator assignment checks and turn a racing 
     f.db.from = (table) => {
       if (table === 'detailed_proposals') return baseFrom(table);
       if (table === 'users') {
-        const query = { select() { return query; }, eq() { return query; }, maybeSingle: async () => ({ data: { id: 'candidate', role: 'EVALUATOR', department_id: 2 }, error: null }) };
+        const query = { select() { return query; }, update() { return query; }, eq() { return query; }, then(resolve, reject) { return Promise.resolve({ error: null }).then(resolve, reject); }, maybeSingle: async () => ({ data: { id: 'candidate', role: 'EVALUATOR', department_id: 2 }, error: null }) };
         return query;
       }
       assert.equal(table, 'technical_reviews');
