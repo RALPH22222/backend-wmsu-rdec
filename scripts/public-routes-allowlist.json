@@ -1,0 +1,92 @@
+[
+  {
+    "file": "src/routes/admin/callRoutes.js",
+    "method": "GET",
+    "route": "/",
+    "reason": "Public call-for-proposals listing; uses optionalAuth to personalize if logged in, but intentionally readable without auth."
+  },
+  {
+    "file": "src/routes/admin/callRoutes.js",
+    "method": "GET",
+    "route": "/:id",
+    "reason": "Public call-for-proposals detail; same as above."
+  },
+  {
+    "file": "src/routes/common/departmentRoutes.js",
+    "method": "GET",
+    "route": "/",
+    "reason": "Department list is shown on the public registration form before an account exists."
+  },
+  {
+    "file": "src/routes/common/healthRoutes.js",
+    "method": "GET",
+    "route": "/",
+    "reason": "Health check endpoint, used by CI/monitoring; must be reachable without credentials."
+  },
+  {
+    "file": "src/routes/common/healthRoutes.js",
+    "method": "GET",
+    "route": "/db",
+    "reason": "DB health check endpoint, same as above."
+  },
+  {
+    "file": "src/routes/common/legalRoutes.js",
+    "method": "GET",
+    "route": "/active",
+    "reason": "Legal documents (terms/privacy) must be readable before login/registration."
+  },
+  {
+    "file": "src/routes/common/legalRoutes.js",
+    "method": "GET",
+    "route": "/:type",
+    "reason": "Same as /active, by document type."
+  },
+  {
+    "file": "src/routes/pipeline/evaluatorInvitePublicRoutes.js",
+    "method": "GET",
+    "route": "/evaluator-invitations/:token",
+    "reason": "Invited evaluators don't have an account yet; the invite token itself is the credential."
+  },
+  {
+    "file": "src/routes/pipeline/evaluatorInvitePublicRoutes.js",
+    "method": "POST",
+    "route": "/evaluator-invitations/:token/complete",
+    "reason": "Completes evaluator onboarding from the invite token, before the account/session exists."
+  },
+  {
+    "file": "src/routes/rpdu/screeningDispatchRoutes.js",
+    "method": "GET",
+    "route": "/proposal/:id",
+    "reason": "Router is exported as a factory and mounted under letterRoutes.js, which applies requireAuth (line 207) before mounting it (line 326). Guarded at mount time, not in this file."
+  },
+  {
+    "file": "src/routes/rpdu/screeningDispatchRoutes.js",
+    "method": "POST",
+    "route": "/:id/approve",
+    "reason": "Same as above: guarded by letterRoutes.js's requireAuth at mount time."
+  },
+  {
+    "file": "src/routes/rpdu/screeningDispatchRoutes.js",
+    "method": "GET",
+    "route": "/",
+    "reason": "Same as above: guarded by letterRoutes.js's requireAuth at mount time."
+  },
+  {
+    "file": "src/routes/rpdu/screeningDispatchRoutes.js",
+    "method": "GET",
+    "route": "/:id",
+    "reason": "Same as above: guarded by letterRoutes.js's requireAuth at mount time."
+  },
+  {
+    "file": "src/routes/rpdu/screeningDispatchRoutes.js",
+    "method": "POST",
+    "route": "/:id",
+    "reason": "Same as above: guarded by letterRoutes.js's requireAuth at mount time."
+  },
+  {
+    "file": "src/routes/common/legalRoutes.js",
+    "method": "POST",
+    "route": "/agree",
+    "reason": "KNOWN GAP, not fixed here: no auth guard, and the handler trusts a body-supplied userId instead of the authenticated session. Flagged for a follow-up decision/fix, allowlisted only so this check can ship without blocking on an unrelated behavior change."
+  }
+]

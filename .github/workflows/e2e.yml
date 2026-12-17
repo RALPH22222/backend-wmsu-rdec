@@ -13,6 +13,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  route-auth-guard:
+    name: Route Auth Guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check every route has an auth guard or an allowlist entry
+        run: node scripts/check-route-auth.js
+
   e2e:
     name: API E2E Tests
     runs-on: ubuntu-latest
