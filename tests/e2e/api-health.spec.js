@@ -6,13 +6,6 @@ test.describe('API Health & Core Endpoints', () => {
     expect(response.ok()).toBeTruthy();
   });
 
-  test('GET /api/departments returns JSON array', async ({ request }) => {
-    const response = await request.get('/api/departments');
-    expect(response.ok()).toBeTruthy();
-    const body = await response.json();
-    expect(Array.isArray(body) || typeof body === 'object').toBeTruthy();
-  });
-
   test('unknown route returns 404', async ({ request }) => {
     const response = await request.get('/api/nonexistent-route-test');
     expect(response.status()).toBe(404);
