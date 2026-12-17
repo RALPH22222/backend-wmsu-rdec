@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { requireAuth } = require('../../middlewares/auth/requireAuth');
 const {
   getActiveLegalDocuments,
   getLegalDocumentByType,
@@ -12,7 +13,7 @@ router.get('/active', getActiveLegalDocuments);
 // GET /api/legal/:type - Retrieve active legal document by type
 router.get('/:type', getLegalDocumentByType);
 
-// POST /api/legal/agree - Record user agreement to a document
-router.post('/agree', recordUserAgreement);
+// POST /api/legal/agree - Record agreement to a document for the authenticated user
+router.post('/agree', requireAuth, recordUserAgreement);
 
 module.exports = router;

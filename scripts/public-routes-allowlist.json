@@ -82,11 +82,5 @@
     "method": "POST",
     "route": "/:id",
     "reason": "Same as above: guarded by letterRoutes.js's requireAuth at mount time."
-  },
-  {
-    "file": "src/routes/common/legalRoutes.js",
-    "method": "POST",
-    "route": "/agree",
-    "reason": "KNOWN GAP, not fixed here: no auth guard, and the handler trusts a body-supplied userId instead of the authenticated session. Flagged for a follow-up decision/fix, allowlisted only so this check can ship without blocking on an unrelated behavior change."
   }
 ]
