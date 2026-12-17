@@ -23,8 +23,8 @@ test.describe('Auth-protected endpoints reject unauthenticated requests', () => 
     expect([401, 403]).toContain(response.status());
   });
 
-  test('GET /api/calls without auth is rejected', async ({ request }) => {
-    const response = await request.get('/api/calls');
+  test('POST /api/calls without auth is rejected', async ({ request }) => {
+    const response = await request.post('/api/calls', { data: {} });
     expect([401, 403]).toContain(response.status());
   });
 });
