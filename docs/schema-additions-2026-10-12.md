@@ -353,3 +353,12 @@ Status: applied 2026-11-17 through the Supabase MCP (migration `review_outcome_p
 - New table `revision_history_entries` (RPDU-internal remarks and manual entries; `ref_key` ties a row to a system event, unique per proposal when not null). RLS on, no policies.
 
 **Why.** The manager's 2026-11-17 tasks: the Head approves and sends each round's outcome to the proponent (with a choice of including an e-mailed review's original message and attachment), the proponent uploads an Action Sheet and a Work Plan after approval, RPDU checks or returns revisions and those documents, and RPDU keeps an internal revision history that is never sent to the proponent.
+
+## 20. Evaluator reopening for a new round, and the history of returned revisions (2026-12-17; `sql/evaluator_reopen_and_return_history.sql`)
+
+Status: applied 2026-12-17 through the Supabase MCP (migration `evaluator_reopen_and_return_history`). Additive only; the file is safe to re-run.
+
+- `users.evaluator_manually_deactivated` (boolean, default false; no client update grant): true only when the RPDU Head or an ADMIN deactivated the evaluator. `uploadRevision` reopens the panel's accounts that closed themselves 12 hours after their last evaluation (`reopenForNewRound`) and leaves manually deactivated ones closed.
+- `proposal_revisions.return_history` (jsonb, default `[]`): every ended return of the revision, oldest first: `{ returnedAt, returnedBy, note, items, outcome: CORRECTED | WITHDRAWN, closedAt, closedBy, files }`. `files` links the files a correction replaced, which now stay in storage. RPDU-internal: only `services/revisionLog.js` shows it.
+
+**Why.** Evaluators were locked out before round 2, and correcting a returned revision erased the return, its reason and the replaced files. Returns corrected before this date cannot be recovered.

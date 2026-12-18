@@ -21,3 +21,4 @@
 !/sql/aihr_presentation_submission.sql
 !/sql/temporary_evaluators.sql
 !/sql/review_outcome_post_approval_revision_log.sql
+!/sql/evaluator_reopen_and_return_history.sql

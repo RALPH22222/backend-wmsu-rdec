@@ -1,4 +1,5 @@
 const { blindCodeFor } = require('./pipelineRules');
+const { ITEM_LABEL } = require('./documentCheckRules');
 const { manilaDate } = require('./actionSheetDocx');
 
 // RPDU-internal revision history. System entries are derived at read time from the pipeline rows; RPDU's own remarks and
@@ -41,6 +42,27 @@ const dayLabel = (iso) => {
 };
 const fileList = (...pairs) => pairs.filter(([, url]) => typeof url === 'string' && url).map(([label, fileUrl]) => ({ label, fileUrl }));
 
+const returnLine = (names, { returnedAt, returnedBy, note, items }) => {
+  const by = nameOf(names, returnedBy);
+  const labels = (Array.isArray(items) ? items : []).filter(Boolean).map((item) => ITEM_LABEL[item] || item);
+  return `Returned for correction${labels.length ? `: ${labels.join(', ')}` : ''}${by ? ` · by ${by}` : ''} · ${dayLabel(returnedAt)}${note ? ` — ${note}` : ''}`;
+};
+
+/** Every return of a revision, oldest first: the ended ones from return_history, then the one still open. */
+const returnDetails = (names, revision, past) => {
+  const details = [];
+  for (const item of past) {
+    details.push(returnLine(names, item));
+    const by = nameOf(names, item.closedBy);
+    details.push(item.outcome === 'WITHDRAWN' ? `Return withdrawn${by ? ` by ${by}` : ''} · ${dayLabel(item.closedAt)}` : `Corrected by the proponent · ${dayLabel(item.closedAt)}`);
+  }
+  // Corrections made before return_history existed left only corrected_at.
+  if (revision.corrected_at && !past.some((item) => item.outcome === 'CORRECTED')) details.push(`Corrected by the proponent · ${dayLabel(revision.corrected_at)}`);
+  if (revision.returned_at) details.push(returnLine(names, { returnedAt: revision.returned_at, returnedBy: revision.returned_by, note: revision.return_note, items: revision.return_items }));
+  return details;
+};
+const replacedFiles = (past) => past.flatMap((item) => Object.entries(item.files || {}).map(([key, url]) => [`${ITEM_LABEL[key] || 'File'} (replaced ${dayLabel(item.closedAt)})`, url]));
+
 /**
  * Entries derived from the pipeline rows. Plain rows in, entries out; `names` maps user id -> display name.
  * Each has a stable refKey and `at` (ISO instant) used only for ordering.
@@ -62,21 +84,18 @@ const buildSystemEntries = ({ proposal, versions = [], revisions = [], postDocs 
   for (const revision of revisions) {
     if (!revision?.id) continue;
     const details = [];
+    const past = Array.isArray(revision.return_history) ? revision.return_history : [];
     if (revision.proponent_notes) details.push(`Proponent notes: ${revision.proponent_notes}`);
     if (revision.checked_at) {
       const by = nameOf(names, revision.checked_by);
       details.push(`Cross-checked${by ? ` by ${by}` : ''} · ${dayLabel(revision.checked_at)}${revision.check_note ? ` — ${revision.check_note}` : ''}`);
     }
-    if (revision.returned_at) {
-      const by = nameOf(names, revision.returned_by);
-      const items = Array.isArray(revision.return_items) ? revision.return_items.filter(Boolean) : [];
-      details.push(`Returned for correction${items.length ? `: ${items.join(', ')}` : ''}${by ? ` · by ${by}` : ''} · ${dayLabel(revision.returned_at)}${revision.return_note ? ` — ${revision.return_note}` : ''}`);
-      if (revision.corrected_at) details.push(`Corrected by the proponent · ${dayLabel(revision.corrected_at)}`);
-    }
+    details.push(...returnDetails(names, revision, past));
     entries.push({
       refKey: `revision:${revision.id}`, kind: 'REVISION', at: revision.submitted_at || null,
       defaultLabel: `Revision ${revision.revision_number}`, title: `Revision ${revision.revision_number} submitted`, details,
-      files: fileList(['Revised manuscript', revision.revised_file_url], ['Action Sheet', revision.action_sheet_file_url], ['Revision History', revision.revision_history_file_url]),    });
+      files: fileList(['Revised manuscript', revision.revised_file_url], ['Action Sheet', revision.action_sheet_file_url], ['Revision History', revision.revision_history_file_url], ...replacedFiles(past)),
+    });
   }
   for (const doc of postDocs) {
     if (!doc?.id) continue;
@@ -222,13 +241,13 @@ const loadRows = async (db, proposalId) => {
   if (!proposal) throw fail(404, 'Proposal not found.');
   const [versions, revisions, postDocs, summaries, stored] = await Promise.all([
     run(db.from('proposal_manuscript_versions').select('id, version_number, stage, file_url, submitted_at, submitted_by').eq('detailed_proposal_id', proposalId), 'read manuscript versions'),
-    run(db.from('proposal_revisions').select('id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, proponent_notes, submitted_at, checked_by, checked_at, check_note, returned_at, returned_by, return_note, return_items, corrected_at').eq('detailed_proposal_id', proposalId), 'read revisions'),
+    run(db.from('proposal_revisions').select('id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, proponent_notes, submitted_at, checked_by, checked_at, check_note, returned_at, returned_by, return_note, return_items, return_history, corrected_at').eq('detailed_proposal_id', proposalId), 'read revisions'),
     run(db.from('post_approval_documents').select('id, kind, version, file_url, uploaded_by, uploaded_at, status, checked_by, checked_at, check_note').eq('detailed_proposal_id', proposalId), 'read post-approval documents'),
     run(db.from('round_summaries').select('round, outcome, published_at').eq('detailed_proposal_id', proposalId), 'read round summaries'),
     run(db.from('revision_history_entries').select('id, ref_key, version_label, entry_date, remarks, created_by, created_at, updated_by, updated_at').eq('detailed_proposal_id', proposalId), 'read the revision history'),
   ]);
   const ids = [...new Set([
-    ...revisions.flatMap((r) => [r.checked_by, r.returned_by]), ...postDocs.flatMap((d) => [d.checked_by, d.uploaded_by]),
+    ...revisions.flatMap((r) => [r.checked_by, r.returned_by, ...(r.return_history || []).flatMap((item) => [item.returnedBy, item.closedBy])]), ...postDocs.flatMap((d) => [d.checked_by, d.uploaded_by]),
     ...stored.flatMap((s) => [s.created_by, s.updated_by]),
   ].filter(Boolean))];
   const users = ids.length ? await run(db.from('users').select('id, first_name, middle_name, last_name, suffix').in('id', ids), 'read names') : [];

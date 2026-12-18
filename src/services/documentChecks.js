@@ -5,7 +5,7 @@ const { storeProposalFile, removeStoredFiles } = require('./pipelineStorage');
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 const PROPOSAL_COLUMNS = 'id, concept_proposal_id, proponent_id, status, current_round, detailed_file_url';
-const REVISION_COLUMNS = 'id, detailed_proposal_id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, submitted_at, checked_by, checked_at, check_note, returned_by, returned_at, return_note, return_items, corrected_at';
+const REVISION_COLUMNS = 'id, detailed_proposal_id, revision_number, revised_file_url, action_sheet_file_url, revision_history_file_url, submitted_at, checked_by, checked_at, check_note, returned_by, returned_at, return_note, return_items, return_history, corrected_at';
 const DOCUMENT_COLUMNS = 'id, detailed_proposal_id, kind, version, file_url, uploaded_by, uploaded_at, status, checked_by, checked_at, check_note';
 
 const read = async (query, what) => {
@@ -43,6 +43,15 @@ const appendNote = (db, proposal, note, by) =>
 // `revisionHistoryFileUrl` (not `revisionHistoryUrl`) so refreshDocumentUrls re-signs it.
 const filesOf = (r) => ({ manuscriptUrl: r.revised_file_url, actionSheetUrl: r.action_sheet_file_url || null, revisionHistoryFileUrl: r.revision_history_file_url });
 const viewOf = (r) => ({ id: r.id, revisionNumber: r.revision_number, checkedAt: r.checked_at, returnedAt: r.returned_at });
+
+/**
+ * `return_history` with the open return appended once it ends (CORRECTED or WITHDRAWN). Written in the same update that clears the
+ * open return, so it is never lost. RPDU-internal: only revisionLog.js reads it. `files` are the files a correction replaced.
+ */
+const closeReturn = (r, { outcome, by, at, files = {} }) => [...(Array.isArray(r.return_history) ? r.return_history : []), {
+  returnedAt: r.returned_at, returnedBy: r.returned_by || null, note: r.return_note || '', items: rules.normalizeItems(r.return_items),
+  outcome, closedAt: at, closedBy: by || null, files,
+}];
 
 // ---- RPDU view --------------------------------------------------------------
 
@@ -94,8 +103,8 @@ const returnRevision = async (db, { proposalId, revisionId, actorId, returned, n
     const gate = rules.canWithdrawReturn({ status: proposal.status, revision: view });
     if (!gate.ok) throw fail(409, gate.reason);
     const updated = await write(db.from('proposal_revisions')
-      .update({ returned_by: null, returned_at: null, return_note: null, return_items: [] })
-      .eq('id', revisionId).eq('detailed_proposal_id', proposalId).not('returned_at', 'is', null).select('id'), 'the withdrawal');
+      .update({ returned_by: null, returned_at: null, return_note: null, return_items: [], return_history: closeReturn(revision, { outcome: 'WITHDRAWN', by: actorId, at: new Date().toISOString() }) })
+      .eq('id', revisionId).eq('detailed_proposal_id', proposalId).eq('returned_at', revision.returned_at).select('id'), 'the withdrawal');
     if (!updated?.length) throw fail(409, 'The revision changed. Refresh and try again.');
     await appendNote(db, proposal, `${label} return withdrawn`, actorId);
     return rpduPayload(db, proposalId);
@@ -237,7 +246,11 @@ const correctRevision = async (db, { proposalId, revisionId, userId, uploaded })
   } catch (error) { await removeStoredFiles(db, Object.values(stored)); throw error; }
 
   const now = new Date().toISOString();
-  const patch = { corrected_at: now, returned_by: null, returned_at: null, return_note: null, return_items: [] };
+  const replacedFiles = Object.fromEntries(replaced.filter((item) => revision[COLUMN_FOR_ITEM[item]]).map((item) => [item, revision[COLUMN_FOR_ITEM[item]]]));
+  const patch = {
+    corrected_at: now, returned_by: null, returned_at: null, return_note: null, return_items: [],
+    return_history: closeReturn(revision, { outcome: 'CORRECTED', by: userId, at: now, files: replacedFiles }),
+  };
   for (const item of replaced) patch[COLUMN_FOR_ITEM[item]] = stored[item];
   let updated;
   try {
@@ -248,24 +261,16 @@ const correctRevision = async (db, { proposalId, revisionId, userId, uploaded })
   // uploadRevision keeps a revision's manuscript on the revision row, so detailed_file_url rarely equals it;
   // when it does, the proposal's current manuscript moves with the correction.
   const oldManuscript = revision.revised_file_url;
-  let keepOldManuscript = false;
-  if (stored.MANUSCRIPT) {
-    if (proposal.detailed_file_url === oldManuscript) {
-      const { data: moved, error } = await db.from('detailed_proposals').update({ detailed_file_url: stored.MANUSCRIPT, updated_at: now }).eq('id', proposalId).eq('detailed_file_url', oldManuscript).select('id');
-      if (error || !moved?.length) {
-        // Restore the returned state so nothing is half-applied.
-        await db.from('proposal_revisions').update({ revised_file_url: oldManuscript, corrected_at: revision.corrected_at, returned_by: revision.returned_by, returned_at: revision.returned_at, return_note: revision.return_note, return_items: revision.return_items }).eq('id', revisionId);
-        await removeStoredFiles(db, Object.values(stored));
-        throw fail(409, `The current manuscript could not be replaced${error ? `: ${error.message}` : ''}. Contact RPDU.`);
-      }
-      keepOldManuscript = true; // the manuscript version archive now references the old file
-    } else {
-      const archived = await read(db.from('proposal_manuscript_versions').select('id').eq('detailed_proposal_id', proposalId).eq('file_url', oldManuscript).limit(1), 'the manuscript versions');
-      keepOldManuscript = Boolean(archived?.length);
+  if (stored.MANUSCRIPT && proposal.detailed_file_url === oldManuscript) {
+    const { data: moved, error } = await db.from('detailed_proposals').update({ detailed_file_url: stored.MANUSCRIPT, updated_at: now }).eq('id', proposalId).eq('detailed_file_url', oldManuscript).select('id');
+    if (error || !moved?.length) {
+      // Restore the returned state so nothing is half-applied.
+      const { error: restoreError } = await db.from('proposal_revisions').update({ ...Object.fromEntries(replaced.map((item) => [COLUMN_FOR_ITEM[item], revision[COLUMN_FOR_ITEM[item]]])), corrected_at: revision.corrected_at, returned_by: revision.returned_by, returned_at: revision.returned_at, return_note: revision.return_note, return_items: revision.return_items, return_history: revision.return_history || [] }).eq('id', revisionId);
+      if (!restoreError) await removeStoredFiles(db, Object.values(stored)); // otherwise the row still links them
+      throw fail(409, `The current manuscript could not be replaced${error ? `: ${error.message}` : ''}. Contact RPDU.`);
     }
   }
-  const obsolete = replaced.filter((item) => item !== 'MANUSCRIPT' || !keepOldManuscript).map((item) => revision[COLUMN_FOR_ITEM[item]]).filter(Boolean);
-  await removeStoredFiles(db, obsolete);
+  // The replaced files stay in storage: return_history links them for RPDU's internal revision history.
 
   await appendNote(db, proposal, `Revision ${revision.revision_number} corrected by the proponent`, userId);
   return returnedRevisionsFor(db, proposalId, userId);

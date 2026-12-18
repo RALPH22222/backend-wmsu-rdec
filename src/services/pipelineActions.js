@@ -2,7 +2,7 @@ const rules = require('./pipelineRules');
 const aihrRules = require('./aihrRules');
 const queries = require('./pipelineQueries');
 const { storeReviewFile, storeProposalFile, removeStoredFiles } = require('./pipelineStorage');
-const { temporaryAccountState, activateForProposalAssignment, syncAfterEvaluationChange } = require('./temporaryEvaluators');
+const { temporaryAccountState, activateForProposalAssignment, syncAfterEvaluationChange, reopenForNewRound } = require('./temporaryEvaluators');
 const { sendEvaluatorAssignmentEmail, sendEmailOnlyAssignmentEmail } = require('./evaluatorAssignmentEmail');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -687,6 +687,7 @@ const uploadRevision = async (db, { proposalId, userId, files, notes, historyDra
     await write(db.from('proposal_revisions').delete().eq('id', inserted.id).select('id'), 'the rollback of the revision');
     throw fail(409, 'Another revision was just uploaded for this proposal. Refresh and try again.');
   }
+  await reopenForNewRound(db, many(row.reviews).map((review) => review.evaluator_id));
   // Resets every review row to PENDING for the new round (no submissions exist for it yet).
   await reconcileRound(db, row.id);
   return queries.toProponentProposal(await mustLoad(db, row.id));
